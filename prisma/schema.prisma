@@ -14,29 +14,32 @@ datasource db {
 }
 
 model User {
-  id                  String                @id @default(uuid())
-  email               String                @unique
-  password            String?
-  isDeleted           Boolean               @default(false)
-  deletedAt           DateTime?
-  createdAt           DateTime              @default(now())
-  userName            String                @unique
-  avatarUrl           String?
-  failedAuthAttempts  Int                   @default(0)
-  authLockedUntil     DateTime?
-  deletionWarningSent Boolean               @default(false)
+  id                     String                  @id @default(uuid())
+  email                  String                  @unique
+  password               String?
+  isDeleted              Boolean                 @default(false)
+  deletedAt              DateTime?
+  createdAt              DateTime                @default(now())
+  userName               String                  @unique
+  avatarUrl              String?
+  failedAuthAttempts     Int                     @default(0)
+  authLockedUntil        DateTime?
+  deletionWarningSent    Boolean                 @default(false)
   // profile       Profile?
-  refreshTokens       RefreshToken[]
-  resetTokens         PasswordResetToken[]
+  refreshTokens          RefreshToken[]
+  resetTokens            PasswordResetToken[]
   // Relations
-  messages            Message[]             @relation("UserMessages") // one user → many messages
-  participants        Participant[]
-  blockedUsers        User[]                @relation("UserBlocks")
-  blockedBy           User[]                @relation("UserBlocks")
-  RecoverAccountToken RecoverAccountToken[]
-  EmailChangeToken    EmailChangeToken[]
-  oauthAccounts       OAuthAccount[]
+  messages               Message[]               @relation("UserMessages") // one user → many messages
+  participants           Participant[]
+  blockedUsers           User[]                  @relation("UserBlocks")
+  blockedBy              User[]                  @relation("UserBlocks")
+  RecoverAccountToken    RecoverAccountToken[]
+  EmailChangeToken       EmailChangeToken[]
+  oauthAccounts          OAuthAccount[]
   reauthenticationProofs ReauthenticationProof[]
+
+  emailVerifiedAt        DateTime?
+  emailVerificationToken EmailVerificationToken?
 }
 
 model RefreshToken {
@@ -119,6 +122,16 @@ model RecoverAccountToken {
   @@index([userId, hashedToken])
 }
 
+model EmailVerificationToken {
+  id        String   @id @default(uuid())
+  tokenHash String   @unique
+  userId    String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
 model EmailChangeToken {
   id          String   @id @default(uuid())
   hashedToken String   @unique
@@ -159,6 +172,7 @@ model ReauthenticationProof {
   @@index([userId, intent])
   @@index([expiresAt])
 }
+
 enum Theme {
   LIGHT
   DARK

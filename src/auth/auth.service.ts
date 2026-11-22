@@ -1,4 +1,4 @@
-import { sendEmailChangeVerification, sendRecoverAccountEmail, sendResetPasswordEmail, sendWarningRecoverAccount } from './../utils/mailer';
+import { sendEmailChangeVerification, sendEmailVerification, sendRecoverAccountEmail, sendResetPasswordEmail, sendWarningRecoverAccount } from './../utils/mailer';
 import { BadRequestException, Body, ForbiddenException, GoneException, Inject, Injectable, InternalServerErrorException, UnauthorizedException, NotFoundException, HttpException, ConflictException } from '@nestjs/common';
 import { UsersService } from './../users/users.service';
 import { LoginDto } from './dto/login.dto';
@@ -19,6 +19,8 @@ import { RequestEmailChangeDto } from './dto/request-email-change.dto';
 import * as ms from 'ms';
 import { createHash, randomBytes } from 'crypto';
 import { ReauthenticationService } from './reauthentication/reauthentication.service';
+import { VerifyEmailDto } from './dto/verify-email.dto';
+import { ResendVerificationDto } from './dto/resend-verification.dto';
 type SafeUser = {
   id: string;
   email: string;
@@ -46,11 +48,50 @@ export class AuthService {
     return new Date(Date.now() + duration);
   }
 
+  // async register(user: RegisterDto) {
+  //   const hashedPassword = await bcrypt.hash(user.password, 10);
+  //   return this.usersService.register(user, hashedPassword);
+
+  // }
   async register(user: RegisterDto) {
+    // 1. Hash the user's password.
     const hashedPassword = await bcrypt.hash(user.password, 10);
-    return this.usersService.register(user, hashedPassword);
 
+    // 2. Create the account.
+    const newUser = await this.usersService.register(
+      user,
+      hashedPassword,
+    );
 
+    // 3. Generate a secure random verification token.
+    const verificationToken = randomBytes(32).toString('hex');
+
+    // 4. Hash the token before storing it.
+    const tokenHash = createHash('sha256')
+      .update(verificationToken)
+      .digest('hex');
+
+    // 5. Set the token expiration.
+    // const expiresAt = this.getExpiryDate('15m');
+    const expiresAt = this.getExpiryDate(
+      this.authConfiguration.jwtVerifyEmailExpiration!,
+    );
+    // 6. Save the hashed token.
+    await this.usersService.saveEmailVerificationToken(
+      newUser.id,
+      tokenHash,
+      expiresAt,
+    );
+
+    // 7. Send the original token to the user's email.
+    await sendEmailVerification(
+      newUser.email,
+      verificationToken,
+    );
+
+    return {
+      message: 'Registration successful. Please check your email to verify your account.',
+    };
   }
   // async login(login: LoginDto) {
   //   // console.log(this.authConfiguration);
@@ -81,6 +122,12 @@ export class AuthService {
       login.password,
     );
 
+    if (!verifiedUser.emailVerifiedAt) {
+      throw new ForbiddenException(
+        'Please verify your email before logging in.',
+      );
+    }
+
     return this.generateLoginTokens(verifiedUser);
   }
 
@@ -95,7 +142,7 @@ export class AuthService {
     email: string;
     emailVerified: boolean;
     picture?: string;
-  }) {    
+  }) {
     const user = await this.usersService.findOrCreateGoogleUser({
       googleId,
       email,
@@ -174,7 +221,7 @@ export class AuthService {
       }
     );
   }
-  
+
   async generateAndSendRecoverToken(
 
     user: SafeUser,
@@ -734,43 +781,173 @@ export class AuthService {
       throw new BadRequestException(error.message || 'An error occurred.');
     }
   }
-  async refreshToken(oldRefreshToken?: string) {
 
-    if (!oldRefreshToken) {
-      throw new BadRequestException('Refresh token is required');
+  async verifyEmail(dto: VerifyEmailDto) {
+    // 1. Hash the token received from the frontend.
+    const tokenHash = createHash('sha256')
+      .update(dto.token)
+      .digest('hex');
+
+    // 2. Find the matching verification token.
+    const verificationToken =
+      await this.usersService.findEmailVerificationToken(tokenHash);
+
+    if (!verificationToken) {
+      throw new BadRequestException(
+        'Invalid or expired verification link.',
+      );
     }
+
+    // 3. Check whether the token has expired.
+    if (verificationToken.expiresAt <= new Date()) {
+      throw new BadRequestException(
+        'This verification link has expired. Please request a new one.',
+      );
+    }
+
+    // 4. Consume the token and verify the account.
+    const verified =
+      await this.usersService.completeEmailVerification(
+        verificationToken.userId,
+        verificationToken.id,
+      );
+
+    if (!verified) {
+      throw new BadRequestException(
+        'Invalid or expired verification link.',
+      );
+    }
+
+    return {
+      message: 'Email verified successfully.',
+      status: true,
+    };
+  }
+
+  async resendVerification(dto: ResendVerificationDto) {
+    const user = await this.usersService.findByEmail(dto.email);
+
+    // Don't send verification emails for nonexistent accounts,
+    // deleted accounts, or accounts already verified.
+    if (!user || user.isDeleted || user.emailVerifiedAt) {
+      return;
+    }
+
+    // Generate a new secure token.
+    const verificationToken = randomBytes(32).toString('hex');
+
+    // Hash the token before storing it.
+    const tokenHash = createHash('sha256')
+      .update(verificationToken)
+      .digest('hex');
+
+    // Set a 15-minute expiration.
+    // const expiresAt = this.getExpiryDate('15m');
+    const expiresAt = this.getExpiryDate(
+      this.authConfiguration.jwtVerifyEmailExpiration!,
+    );
+    // Save the new token, replacing the previous one.
+    await this.usersService.saveEmailVerificationToken(
+      user.id,
+      tokenHash,
+      expiresAt,
+    );
+
+    // Send the original token to the user's email.
+    await sendEmailVerification(user.email, verificationToken);
+  }
+  // async refreshToken(oldRefreshToken?: string) {
+
+  //   if (!oldRefreshToken) {
+  //     throw new BadRequestException('Refresh token is required');
+  //   }
+  //   try {
+  //     const payload = await this.jwtService.verifyAsync(oldRefreshToken, {
+  //       secret: this.authConfiguration.jwtRefreshSecret,
+  //       audience: this.authConfiguration.jwtAudience,
+  //       issuer: this.authConfiguration.jwtIssuer
+  //     });
+
+  //     const user = await this.usersService.findById(payload.sub);
+  //     console.log(user);
+  //     if (!user) {
+  //       throw new UnauthorizedException('User not found');
+  //     }
+
+  //     const stored = await this.usersService.validateRefreshToken(oldRefreshToken);
+  //     // console.log(stored);
+
+  //     if (!stored) {
+  //       throw new UnauthorizedException('Refresh token invalid or revoked');
+  //     }
+  //     if (stored.expiresAt <= new Date()) {
+  //       await this.usersService.deleteRefreshToken(oldRefreshToken)
+  //       throw new UnauthorizedException('Refresh token expired');
+  //     }
+  //     return this.generateLoginTokens(user)
+
+  //   } catch (error) {
+  //     if (error.name === 'TokenExpiredError') {
+  //       throw new UnauthorizedException('Refresh token expired');
+  //     }
+  //     throw error
+  //   }
+
+  // }
+
+  async refreshToken(oldRefreshToken?: string) {
+    // 1. No refresh token means there is no authenticated session.
+    if (!oldRefreshToken) {
+      throw new UnauthorizedException("Refresh token is missing");
+    }
+
+    // 2. Verify the JWT separately so JWT errors are not confused
+    // with database or application errors.
+    let payload: { sub: string };
+
     try {
-      const payload = await this.jwtService.verifyAsync(oldRefreshToken, {
+      payload = await this.jwtService.verifyAsync(oldRefreshToken, {
         secret: this.authConfiguration.jwtRefreshSecret,
         audience: this.authConfiguration.jwtAudience,
-        issuer: this.authConfiguration.jwtIssuer
+        issuer: this.authConfiguration.jwtIssuer,
       });
-
-      const user = await this.usersService.findById(payload.sub);
-      console.log(user);
-      if (!user) {
-        throw new UnauthorizedException('User not found');
-      }
-
-      const stored = await this.usersService.validateRefreshToken(oldRefreshToken);
-      // console.log(stored);
-
-      if (!stored) {
-        throw new UnauthorizedException('Refresh token invalid or revoked');
-      }
-      if (stored.expiresAt <= new Date()) {
-        await this.usersService.deleteRefreshToken(oldRefreshToken)
-        throw new UnauthorizedException('Refresh token expired');
-      }
-      return this.generateLoginTokens(user)
-
-    } catch (error) {
-      if (error.name === 'TokenExpiredError') {
-        throw new UnauthorizedException('Refresh token expired');
-      }
-      throw error
+    } catch {
+      throw new UnauthorizedException("Refresh token is invalid or expired");
     }
 
+    // 3. Confirm that this refresh token is still registered.
+    const stored =
+      await this.usersService.validateRefreshToken(oldRefreshToken);
+
+    if (!stored) {
+      throw new UnauthorizedException("Refresh token is invalid or revoked");
+    }
+
+    // 4. Check the token's database expiration too.
+    if (stored.expiresAt <= new Date()) {
+      await this.usersService.deleteRefreshToken(oldRefreshToken);
+
+      throw new UnauthorizedException("Refresh token expired");
+    }
+
+    // 5. Confirm that the account still exists.
+    const user = await this.usersService.findById(payload.sub);
+
+    if (!user) {
+      await this.usersService.deleteRefreshToken(oldRefreshToken);
+
+      throw new UnauthorizedException("Account no longer exists");
+    }
+
+    // 6. Reject soft-deleted accounts.
+    if (user.isDeleted) {
+      await this.usersService.deleteRefreshToken(oldRefreshToken);
+
+      throw new UnauthorizedException("This account has been deleted");
+    }
+
+    // 7. Generate a new token pair.
+    return this.generateLoginTokens(user);
   }
 
   async logout(refreshToken?: string) {

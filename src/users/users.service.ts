@@ -86,86 +86,96 @@ export class UsersService {
           message: 'This account has been deleted. Please recover your account first.',
         });
       }
-
-      return user;
-    }
-
-    // 3. Check whether the email already belongs to another account.
-    const existingUser = await this.findByEmail(email);
-
-    if (existingUser) {
-      if (existingUser.isDeleted) {
-        throw new ForbiddenException({
-          code: 'GOOGLE_ACCOUNT_DELETED',
-          message: 'This account has been deleted.',
+      //avoid emailverify for existing user
+      if (!user.emailVerifiedAt) {
+        return this.prisma.user.update({
+          where: { id: user.id },
+          data: {
+            emailVerifiedAt: new Date(),
+          },
         });
       }
 
-      throw new ConflictException({
-        code: 'GOOGLE_ACCOUNT_EXISTS',
-        message:
-          'An account with this email already exists. Sign in using your existing method before linking Google.',
-      });
-    }
+        return user;
+      }
 
-    // 4. Generate a unique username.
-    const baseUsername =
-      email
-        .split('@')[0]
-        .toLowerCase()
-        .replace(/[^a-z0-9_]/g, '')
-        .slice(0, 20) || 'google_user';
+      // 3. Check whether the email already belongs to another account.
+      const existingUser = await this.findByEmail(email);
 
-    const userName = `${baseUsername}_${randomBytes(4).toString('hex')}`;
+      if (existingUser) {
+        if (existingUser.isDeleted) {
+          throw new ForbiddenException({
+            code: 'GOOGLE_ACCOUNT_DELETED',
+            message: 'This account has been deleted.',
+          });
+        }
 
-    // 5. Create the user and Google account together.
-    return this.prisma.user.create({
-      data: {
-        email,
-        userName,
-        password: null,
-        avatarUrl: picture ?? null,
+        throw new ConflictException({
+          code: 'GOOGLE_ACCOUNT_EXISTS',
+          message:
+            'An account with this email already exists. Sign in using your existing method before linking Google.',
+        });
+      }
 
-        oauthAccounts: {
-          create: {
-            provider: 'google',
-            providerAccountId: googleId,
+      // 4. Generate a unique username.
+      const baseUsername =
+        email
+          .split('@')[0]
+          .toLowerCase()
+          .replace(/[^a-z0-9_]/g, '')
+          .slice(0, 20) || 'google_user';
+
+      const userName = `${baseUsername}_${randomBytes(4).toString('hex')}`;
+
+      // 5. Create the user and Google account together.
+      return this.prisma.user.create({
+        data: {
+          email,
+          userName,
+          password: null,
+          avatarUrl: picture ?? null,
+          emailVerifiedAt: new Date(),
+
+          oauthAccounts: {
+            create: {
+              provider: 'google',
+              providerAccountId: googleId,
+            },
           },
         },
-      },
-    });
-  }
+      });
+    }
 
   async saveRefreshToken(userId: string, token: string, expiresAt: Date) {
-    try {
-      if (!userId || !token || !expiresAt) {
-        throw new Error('Invalid input: userId, token, and expiresAt are required');
+      try {
+        if (!userId || !token || !expiresAt) {
+          throw new Error('Invalid input: userId, token, and expiresAt are required');
+        }
+
+        const user = await this.prisma.user.findUnique({ where: { id: userId } });
+        console.log("prisma user", user);
+
+        if (!user) {
+          throw new Error(`User not found`);
+        }
+
+        const saved = await this.prisma.refreshToken.create({
+          data: { userId, token, expiresAt },
+        });
+        console.log('Saved refresh token:', saved);
+        return saved;
+      } catch (error) {
+        console.error('Failed to save refresh token:', error);
+        handlePrismaError(error);
+        throw error;
       }
-
-      const user = await this.prisma.user.findUnique({ where: { id: userId } });
-      console.log("prisma user", user);
-
-      if (!user) {
-        throw new Error(`User not found`);
-      }
-
-      const saved = await this.prisma.refreshToken.create({
-        data: { userId, token, expiresAt },
-      });
-      console.log('Saved refresh token:', saved);
-      return saved;
-    } catch (error) {
-      console.error('Failed to save refresh token:', error);
-      handlePrismaError(error);
-      throw error;
     }
-  }
 
   async findByEmail(email: string) {
-    return this.prisma.user.findUnique({
-      where: { email },
-    });
-  }
+      return this.prisma.user.findUnique({
+        where: { email },
+      });
+    }
   // async saveResetPswToken(userId: string, hashedPswToken: string, expiresAt: Date) {
   //   return this.prisma.passwordResetToken.create({
   //     data: {
@@ -176,144 +186,212 @@ export class UsersService {
   //   });
   // }
   async saveResetPswToken(
-    userId: string,
-    hashedPswToken: string,
-    expiresAt: Date,
-  ) {
-    return this.prisma.$transaction(async (tx) => {
-      // Invalidate all previous unused reset tokens.
-      await tx.passwordResetToken.updateMany({
+      userId: string,
+      hashedPswToken: string,
+      expiresAt: Date,
+    ) {
+      return this.prisma.$transaction(async (tx) => {
+        // Invalidate all previous unused reset tokens.
+        await tx.passwordResetToken.updateMany({
+          where: {
+            userId,
+            used: false,
+          },
+          data: {
+            used: true,
+          },
+        });
+
+        // Save the new reset token.
+        return tx.passwordResetToken.create({
+          data: {
+            hashedPswToken,
+            userId,
+            expiresAt,
+          },
+        });
+      });
+    }
+
+  async completePasswordReset(
+      userId: string,
+      tokenRecordId: string,
+      hashedPassword: string,
+    ) {
+      const now = new Date();
+
+      return this.prisma.$transaction(async (tx) => {
+        // 1. Atomically claim the reset token.
+        const claimedToken = await tx.passwordResetToken.updateMany({
+          where: {
+            id: tokenRecordId,
+            userId,
+            used: false,
+            expiresAt: {
+              gt: now,
+            },
+          },
+          data: {
+            used: true,
+          },
+        });
+
+        if (claimedToken.count !== 1) {
+          return false;
+        }
+
+        // 2. Update only an account that is still active.
+        const updatedUser = await tx.user.updateMany({
+          where: {
+            id: userId,
+            isDeleted: false,
+          },
+          data: {
+            password: hashedPassword,
+            failedAuthAttempts: 0,
+            authLockedUntil: null,
+          },
+        });
+
+        if (updatedUser.count !== 1) {
+          throw new ForbiddenException(
+            'This account is deleted. Please recover your account first.',
+          );
+        }
+
+        // 3. Invalidate any other unused reset tokens.
+        await tx.passwordResetToken.updateMany({
+          where: {
+            userId,
+            used: false,
+          },
+          data: {
+            used: true,
+          },
+        });
+
+        // 4. Revoke existing sessions.
+        await tx.refreshToken.deleteMany({
+          where: { userId },
+        });
+
+        return true;
+      });
+    }
+
+  async isGoogleAccountLinked(userId: string, googleId: string) {
+      const account = await this.prisma.oAuthAccount.findFirst({
         where: {
+          provider: 'google',
+          providerAccountId: googleId,
           userId,
-          used: false,
+          user: {
+            isDeleted: false,
+          },
         },
-        data: {
-          used: true,
+        select: {
+          id: true,
         },
       });
 
-      // Save the new reset token.
-      return tx.passwordResetToken.create({
+      return !!account;
+    }
+  async hasPassword(userId: string): Promise < boolean > {
+      const user = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          password: true,
+        },
+      });
+
+      return Boolean(user?.password);
+    }
+  async saveRecoverActToken(userId: string, hashedToken: string, expiresAt: Date) {
+      return this.prisma.recoverAccountToken.create({
         data: {
-          hashedPswToken,
+          hashedToken,
           userId,
+          expiresAt
+        },
+      });
+    }
+  async saveEmailChangeToken(userId: string, hashedEmailChangeToken: string, expiresAt: Date) {
+      return this.prisma.emailChangeToken.create({
+        data: {
+          hashedToken: hashedEmailChangeToken,
+          userId,
+          expiresAt
+        },
+      });
+    }
+
+  async saveEmailVerificationToken(
+      userId: string,
+      tokenHash: string,
+      expiresAt: Date,
+    ) {
+      return this.prisma.emailVerificationToken.upsert({
+        where: { userId },
+        create: {
+          userId,
+          tokenHash,
+          expiresAt,
+        },
+        update: {
+          tokenHash,
           expiresAt,
         },
       });
-    });
-  }
+    }
 
-  async completePasswordReset(
-    userId: string,
-    tokenRecordId: string,
-    hashedPassword: string,
-  ) {
-    const now = new Date();
+  async findEmailVerificationToken(tokenHash: string) {
+      return this.prisma.emailVerificationToken.findUnique({
+        where: { tokenHash },
+      });
+    }
+  async completeEmailVerification(
+      userId: string,
+      tokenId: string,
+    ) {
+      const now = new Date();
 
-    return this.prisma.$transaction(async (tx) => {
-      // 1. Atomically claim the reset token.
-      const claimedToken = await tx.passwordResetToken.updateMany({
-        where: {
-          id: tokenRecordId,
-          userId,
-          used: false,
-          expiresAt: {
-            gt: now,
+      return this.prisma.$transaction(async (tx) => {
+        // 1. Atomically consume the verification token.
+        const consumedToken =
+          await tx.emailVerificationToken.deleteMany({
+            where: {
+              id: tokenId,
+              userId,
+              expiresAt: {
+                gt: now,
+              },
+            },
+          });
+
+        if (consumedToken.count !== 1) {
+          return false;
+        }
+
+        // 2. Mark the account as verified.
+        const updatedUser = await tx.user.updateMany({
+          where: {
+            id: userId,
+            isDeleted: false,
           },
-        },
-        data: {
-          used: true,
-        },
+          data: {
+            emailVerifiedAt: now,
+          },
+        });
+
+        if (updatedUser.count !== 1) {
+          throw new ForbiddenException(
+            'This account cannot be verified.',
+          );
+        }
+
+        return true;
       });
-
-      if (claimedToken.count !== 1) {
-        return false;
-      }
-
-      // 2. Update only an account that is still active.
-      const updatedUser = await tx.user.updateMany({
-        where: {
-          id: userId,
-          isDeleted: false,
-        },
-        data: {
-          password: hashedPassword,
-          failedAuthAttempts: 0,
-          authLockedUntil: null,
-        },
-      });
-
-      if (updatedUser.count !== 1) {
-        throw new ForbiddenException(
-          'This account is deleted. Please recover your account first.',
-        );
-      }
-
-      // 3. Invalidate any other unused reset tokens.
-      await tx.passwordResetToken.updateMany({
-        where: {
-          userId,
-          used: false,
-        },
-        data: {
-          used: true,
-        },
-      });
-
-      // 4. Revoke existing sessions.
-      await tx.refreshToken.deleteMany({
-        where: { userId },
-      });
-
-      return true;
-    });
-  }
-
-  async isGoogleAccountLinked(userId: string, googleId: string) {
-    const account = await this.prisma.oAuthAccount.findFirst({
-      where: {
-        provider: 'google',
-        providerAccountId: googleId,
-        userId,
-        user: {
-          isDeleted: false,
-        },
-      },
-      select: {
-        id: true,
-      },
-    });
-
-    return !!account;
-  }
-  async hasPassword(userId: string): Promise<boolean> {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: {
-        password: true,
-      },
-    });
-
-    return Boolean(user?.password);
-  }
-  async saveRecoverActToken(userId: string, hashedToken: string, expiresAt: Date) {
-    return this.prisma.recoverAccountToken.create({
-      data: {
-        hashedToken,
-        userId,
-        expiresAt
-      },
-    });
-  }
-  async saveEmailChangeToken(userId: string, hashedEmailChangeToken: string, expiresAt: Date) {
-    return this.prisma.emailChangeToken.create({
-      data: {
-        hashedToken: hashedEmailChangeToken,
-        userId,
-        expiresAt
-      },
-    });
-  }
+    }
   // async consumeReauthenticationProof(
   //   userId: string,
   //   intent: string,
@@ -337,157 +415,157 @@ export class UsersService {
   //   return result.count === 1;
   // }
   async findResetToken(userId: string) {
-    console.log("userId", userId);
+      console.log("userId", userId);
 
-    return this.prisma.passwordResetToken.findFirst({
-      where: { userId, used: false },
-      orderBy: {
-        createdAt: 'desc',
-      },
-    });
-  }
+      return this.prisma.passwordResetToken.findFirst({
+        where: { userId, used: false },
+        orderBy: {
+          createdAt: 'desc',
+        },
+      });
+    }
 
 
   async updatePassword(userId: string, hashedPassword: string) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user) {
-      throw new Error(`User not found`);
+      const user = await this.prisma.user.findUnique({ where: { id: userId } });
+      if (!user) {
+        throw new Error(`User not found`);
+      }
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          failedAuthAttempts: 0,
+          authLockedUntil: null,
+        },
+      });
+      return this.prisma.user.update({
+        where: { id: userId },
+        data: { password: hashedPassword },
+      });
     }
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: {
-        failedAuthAttempts: 0,
-        authLockedUntil: null,
-      },
-    });
-    return this.prisma.user.update({
-      where: { id: userId },
-      data: { password: hashedPassword },
-    });
-  }
   async updateTokenState(userId: string) {
-    return this.prisma.passwordResetToken.updateMany({
-      where: { userId: userId },
-      data: { used: true },
-    });
-  }
+      return this.prisma.passwordResetToken.updateMany({
+        where: { userId: userId },
+        data: { used: true },
+      });
+    }
 
-  async findById(userId?: string) {
-    return this.prisma.user.findUnique({
-      where: { id: userId },
-    });
-  }
+  async findById(userId ?: string) {
+      return this.prisma.user.findUnique({
+        where: { id: userId },
+      });
+    }
 
   async deleteAllRefreshTokens(userId: string) {
-    return this.prisma.refreshToken.deleteMany({
-      where: { userId },
-    });
-  }
+      return this.prisma.refreshToken.deleteMany({
+        where: { userId },
+      });
+    }
 
   async logout(refreshToken: string) {
 
-    const token = await this.prisma.refreshToken.findFirst({
-      where: { token: refreshToken },
-    });
-    if (token) {
-      await this.prisma.refreshToken.delete({
-        where: { id: token.id },
+      const token = await this.prisma.refreshToken.findFirst({
+        where: { token: refreshToken },
       });
+      if (token) {
+        await this.prisma.refreshToken.delete({
+          where: { id: token.id },
+        });
+      }
     }
-  }
 
   async validateRefreshToken(oldRefreshToken: string) {
-    return this.prisma.refreshToken.findFirst({
-      where: { token: oldRefreshToken },
-    });
-  }
+      return this.prisma.refreshToken.findFirst({
+        where: { token: oldRefreshToken },
+      });
+    }
 
   async deleteRefreshToken(oldRefreshToken: string) {
-    await this.prisma.refreshToken.deleteMany({
-      where: {
-        token: oldRefreshToken,
-      },
-    });
-  }
+      await this.prisma.refreshToken.deleteMany({
+        where: {
+          token: oldRefreshToken,
+        },
+      });
+    }
 
 
   async getUserByUsername(normalized: string, currentUserId: string) {
-    return this.prisma.user.findMany({
-      where: {
-        userName: {
-          contains: normalized,
-          mode: 'insensitive',
-        }, id: {
-          not: currentUserId, // exclude the logged-in user
+      return this.prisma.user.findMany({
+        where: {
+          userName: {
+            contains: normalized,
+            mode: 'insensitive',
+          }, id: {
+            not: currentUserId, // exclude the logged-in user
+          },
+        }, select: {
+          id: true,
+          email: true,
+          userName: true,
         },
-      }, select: {
-        id: true,
-        email: true,
-        userName: true,
-      },
-    });
-  }
-  async getUserProfile(userId?: string) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: {
-        id: true,
-        email: true,
-        userName: true,
-        avatarUrl: true,
-        password: true,
-        blockedUsers: { select: { id: true } },
-      },
-    });
-
-    if (!user) return null;
-
-    const { password, ...userProfile } = user;
-
-    return {
-      ...userProfile,
-      hasPassword: Boolean(password),
-    };
-  }
-  async blockUser(userId?: string, targetUserId?: string) {
-    console.log("reach here");
-    console.log("From block", userId, targetUserId);
-
-    return this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        blockedUsers: {
-          connect: { id: targetUserId },
-        },
-      },
-    });
-
-  }
-  async unblockUser(userId?: string, blockedUserId?: string) {
-    const isBlocked = await this.prisma.user.findFirst({
-      where: { id: userId, blockedUsers: { some: { id: blockedUserId } } },
-    });
-
-    if (!isBlocked) {
-      console.log("user not block");
-
-      return { success: false, message: 'User was not blocked' };
+      });
     }
-
-    return await this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        blockedUsers: {
-          disconnect: { id: blockedUserId },
+  async getUserProfile(userId ?: string) {
+      const user = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          id: true,
+          email: true,
+          userName: true,
+          avatarUrl: true,
+          password: true,
+          blockedUsers: { select: { id: true } },
         },
-      },
-      select: {
-        id: true,
-        blockedUsers: { select: { id: true } },
-      },
+      });
 
-    });
-  }
+      if (!user) return null;
+
+      const { password, ...userProfile } = user;
+
+      return {
+        ...userProfile,
+        hasPassword: Boolean(password),
+      };
+    }
+  async blockUser(userId ?: string, targetUserId ?: string) {
+      console.log("reach here");
+      console.log("From block", userId, targetUserId);
+
+      return this.prisma.user.update({
+        where: { id: userId },
+        data: {
+          blockedUsers: {
+            connect: { id: targetUserId },
+          },
+        },
+      });
+
+    }
+  async unblockUser(userId ?: string, blockedUserId ?: string) {
+      const isBlocked = await this.prisma.user.findFirst({
+        where: { id: userId, blockedUsers: { some: { id: blockedUserId } } },
+      });
+
+      if (!isBlocked) {
+        console.log("user not block");
+
+        return { success: false, message: 'User was not blocked' };
+      }
+
+      return await this.prisma.user.update({
+        where: { id: userId },
+        data: {
+          blockedUsers: {
+            disconnect: { id: blockedUserId },
+          },
+        },
+        select: {
+          id: true,
+          blockedUsers: { select: { id: true } },
+        },
+
+      });
+    }
   // async updateUser(
   //   userId: string,
   //   data: { userName?: string; password?: string; re_auth_psw: string },
@@ -594,109 +672,109 @@ export class UsersService {
 
   // }
   async updateUser(
-    userId: string,
-    data: {
+      userId: string,
+      data: {
       userName?: string;
       password?: string;
       re_auth_psw?: string;
     },
-    avatar?: Express.Multer.File,
-    googleProof?: string,
-  ) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-    });
-
-    if (!user) {
-      throw new NotFoundException('User not found');
-    }
-
-    const updateData: any = {};
-
-    // Only require reauthentication when changing a password.
-    if (data.password) {
-      if (user.password) {
-        if (!data.re_auth_psw) {
-          throw new UnauthorizedException(
-            'Please enter your current password.',
-          );
-        }
-
-        await this.authHelper.verifyPasswordOrThrow(
-          user.id,
-          data.re_auth_psw,
-        );
-      } else {
-        if (!googleProof) {
-          throw new UnauthorizedException(
-            'Please verify your Google account first.',
-          );
-        }
-
-        // Verify a one-time proof with intent: 'set-password'.
-        await this.reauthenticationService.verifyReauthenticationProof(
-          user.id,
-          'set-password',
-          googleProof,
-        );
-      }
-
-      updateData.password = await bcrypt.hash(data.password, 10);
-    }
-
-    // Update username only when it actually changes.
-    if (
-      data.userName !== undefined &&
-      data.userName !== user.userName
+      avatar ?: Express.Multer.File,
+      googleProof ?: string,
     ) {
-      updateData.userName = data.userName;
-    }
+      const user = await this.prisma.user.findUnique({
+        where: { id: userId },
+      });
 
-    if (avatar && !avatar.mimetype.startsWith('image/')) {
-      throw new BadRequestException('Only image files are allowed');
-    }
-
-    if (avatar) {
-      const uploadResult = await this.cloudinaryService.uploadFile(avatar);
-
-      if (!('secure_url' in uploadResult)) {
-        throw new BadRequestException('Cloudinary upload failed');
+      if (!user) {
+        throw new NotFoundException('User not found');
       }
 
-      updateData.avatarUrl = uploadResult.secure_url;
-    }
+      const updateData: any = {};
 
-    // Nothing changed: don't make an unnecessary database update.
-    if (Object.keys(updateData).length === 0) {
-      return {
-        message: 'No changes to save.',
-        status: true,
-        user: {
-          id: user.id,
-          userName: user.userName,
-          email: user.email,
-          avatarUrl: user.avatarUrl,
+      // Only require reauthentication when changing a password.
+      if (data.password) {
+        if (user.password) {
+          if (!data.re_auth_psw) {
+            throw new UnauthorizedException(
+              'Please enter your current password.',
+            );
+          }
+
+          await this.authHelper.verifyPasswordOrThrow(
+            user.id,
+            data.re_auth_psw,
+          );
+        } else {
+          if (!googleProof) {
+            throw new UnauthorizedException(
+              'Please verify your Google account first.',
+            );
+          }
+
+          // Verify a one-time proof with intent: 'set-password'.
+          await this.reauthenticationService.verifyReauthenticationProof(
+            user.id,
+            'set-password',
+            googleProof,
+          );
+        }
+
+        updateData.password = await bcrypt.hash(data.password, 10);
+      }
+
+      // Update username only when it actually changes.
+      if (
+        data.userName !== undefined &&
+        data.userName !== user.userName
+      ) {
+        updateData.userName = data.userName;
+      }
+
+      if (avatar && !avatar.mimetype.startsWith('image/')) {
+        throw new BadRequestException('Only image files are allowed');
+      }
+
+      if (avatar) {
+        const uploadResult = await this.cloudinaryService.uploadFile(avatar);
+
+        if (!('secure_url' in uploadResult)) {
+          throw new BadRequestException('Cloudinary upload failed');
+        }
+
+        updateData.avatarUrl = uploadResult.secure_url;
+      }
+
+      // Nothing changed: don't make an unnecessary database update.
+      if (Object.keys(updateData).length === 0) {
+        return {
+          message: 'No changes to save.',
+          status: true,
+          user: {
+            id: user.id,
+            userName: user.userName,
+            email: user.email,
+            avatarUrl: user.avatarUrl,
+          },
+        };
+      }
+
+      const updatedUser = await this.prisma.user.update({
+        where: { id: userId },
+        data: updateData,
+        select: {
+          id: true,
+          userName: true,
+          email: true,
+          avatarUrl: true,
         },
+      });
+
+      return {
+        message: 'Profile updated successfully.',
+        status: true,
+        user: updatedUser,
       };
     }
-
-    const updatedUser = await this.prisma.user.update({
-      where: { id: userId },
-      data: updateData,
-      select: {
-        id: true,
-        userName: true,
-        email: true,
-        avatarUrl: true,
-      },
-    });
-
-    return {
-      message: 'Profile updated successfully.',
-      status: true,
-      user: updatedUser,
-    };
-  }
   // async createReauthenticationProof(
   //   userId: string,
   //   intent: string,
@@ -713,193 +791,193 @@ export class UsersService {
   //   });
   // }
   async softDeleteUser(userId: string, password: string) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-    });
-
-    if (!user) {
-      throw new ForbiddenException('User not found');
-    }
-
-    if (user.isDeleted) {
-      throw new BadRequestException('Account is already deleted.');
-    }
-
-    // Verify the user's current password.
-    await this.authHelper.verifyPasswordOrThrow(user.id, password);
-
-    return this.prisma.$transaction(async (tx) => {
-      const deleted = await tx.user.updateMany({
-        where: {
-          id: userId,
-          isDeleted: false,
-        },
-        data: {
-          isDeleted: true,
-          deletedAt: new Date(),
-          deletionWarningSent: false,
-        },
+      const user = await this.prisma.user.findUnique({
+        where: { id: userId },
       });
 
-      if (deleted.count !== 1) {
+      if (!user) {
+        throw new ForbiddenException('User not found');
+      }
+
+      if (user.isDeleted) {
         throw new BadRequestException('Account is already deleted.');
       }
 
-      // Revoke all existing sessions.
-      await tx.refreshToken.deleteMany({
-        where: { userId },
+      // Verify the user's current password.
+      await this.authHelper.verifyPasswordOrThrow(user.id, password);
+
+      return this.prisma.$transaction(async (tx) => {
+        const deleted = await tx.user.updateMany({
+          where: {
+            id: userId,
+            isDeleted: false,
+          },
+          data: {
+            isDeleted: true,
+            deletedAt: new Date(),
+            deletionWarningSent: false,
+          },
+        });
+
+        if (deleted.count !== 1) {
+          throw new BadRequestException('Account is already deleted.');
+        }
+
+        // Revoke all existing sessions.
+        await tx.refreshToken.deleteMany({
+          where: { userId },
+        });
+
+        return tx.user.findUnique({
+          where: { id: userId },
+          select: {
+            id: true,
+            userName: true,
+            email: true,
+            isDeleted: true,
+          },
+        });
       });
-
-      return tx.user.findUnique({
-        where: { id: userId },
-        select: {
-          id: true,
-          userName: true,
-          email: true,
-          isDeleted: true,
-        },
-      });
-    });
-  }
-
-  async softDeleteUserWithGoogle(userId: string, googleId: string) {
-    // 1. Find the Google identity linked to this Nestfinity account.
-    const account = await this.prisma.oAuthAccount.findFirst({
-      where: {
-        provider: 'google',
-        providerAccountId: googleId,
-        userId,
-      },
-      select: {
-        id: true,
-      },
-    });
-
-    if (!account) {
-      throw new ForbiddenException(
-        'This Google account is not linked to your Nestfinity account.',
-      );
     }
 
-    // 2. Soft-delete the account.
-    return this.prisma.$transaction(async (tx) => {
-      const deleted = await tx.user.updateMany({
+  async softDeleteUserWithGoogle(userId: string, googleId: string) {
+      // 1. Find the Google identity linked to this Nestfinity account.
+      const account = await this.prisma.oAuthAccount.findFirst({
         where: {
-          id: userId,
-          isDeleted: false,
+          provider: 'google',
+          providerAccountId: googleId,
+          userId,
         },
-        data: {
-          isDeleted: true,
-          deletedAt: new Date(),
-          deletionWarningSent: false,
+        select: {
+          id: true,
         },
       });
 
-      if (deleted.count !== 1) {
-        throw new BadRequestException(
-          'Account is already deleted.',
+      if (!account) {
+        throw new ForbiddenException(
+          'This Google account is not linked to your Nestfinity account.',
         );
       }
 
-      // 3. Revoke all existing sessions.
-      await tx.refreshToken.deleteMany({
-        where: { userId },
-      });
+      // 2. Soft-delete the account.
+      return this.prisma.$transaction(async (tx) => {
+        const deleted = await tx.user.updateMany({
+          where: {
+            id: userId,
+            isDeleted: false,
+          },
+          data: {
+            isDeleted: true,
+            deletedAt: new Date(),
+            deletionWarningSent: false,
+          },
+        });
 
-      // 4. Return the deleted account information.
-      return tx.user.findUnique({
-        where: { id: userId },
-        select: {
-          id: true,
-          userName: true,
-          email: true,
-          isDeleted: true,
-        },
+        if (deleted.count !== 1) {
+          throw new BadRequestException(
+            'Account is already deleted.',
+          );
+        }
+
+        // 3. Revoke all existing sessions.
+        await tx.refreshToken.deleteMany({
+          where: { userId },
+        });
+
+        // 4. Return the deleted account information.
+        return tx.user.findUnique({
+          where: { id: userId },
+          select: {
+            id: true,
+            userName: true,
+            email: true,
+            isDeleted: true,
+          },
+        });
       });
-    });
-  }
+    }
 
   async deleteRecoverToken(userId: string) {
-    return this.prisma.recoverAccountToken.deleteMany({
-      where: { userId },
-    });
-  }
+      return this.prisma.recoverAccountToken.deleteMany({
+        where: { userId },
+      });
+    }
   async deleteEmailChangeToken(userId: string) {
-    return this.prisma.emailChangeToken.deleteMany({
-      where: { userId },
-    });
-  }
+      return this.prisma.emailChangeToken.deleteMany({
+        where: { userId },
+      });
+    }
   async findRecoverToken(userId: string) {
-    return this.prisma.recoverAccountToken.findFirst({
-      where: {
-        userId,
-        used: false,
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
-    });
-  }
+      return this.prisma.recoverAccountToken.findFirst({
+        where: {
+          userId,
+          used: false,
+        },
+        orderBy: {
+          createdAt: 'desc',
+        },
+      });
+    }
   async findEmailChangeToken(userId: string) {
-    return this.prisma.emailChangeToken.findFirst({
-      where: {
-        userId,
-        used: false,
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
-    });
-  }
+      return this.prisma.emailChangeToken.findFirst({
+        where: {
+          userId,
+          used: false,
+        },
+        orderBy: {
+          createdAt: 'desc',
+        },
+      });
+    }
   async restoreAccount(userId: string) {
-    return this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        deletedAt: null,
-        isDeleted: false,
-        deletionWarningSent: false,
-      },
-    });
-  }
+      return this.prisma.user.update({
+        where: { id: userId },
+        data: {
+          deletedAt: null,
+          isDeleted: false,
+          deletionWarningSent: false,
+        },
+      });
+    }
   async updateRecoverTokenState(userId: string) {
-    return this.prisma.recoverAccountToken.updateMany({
-      where: {
-        userId,
-        used: false,
-      },
-      data: {
-        used: true,
-      },
-    });
-  }
+      return this.prisma.recoverAccountToken.updateMany({
+        where: {
+          userId,
+          used: false,
+        },
+        data: {
+          used: true,
+        },
+      });
+    }
   async updateChangeEmailState(userId: string) {
-    return this.prisma.emailChangeToken.updateMany({
-      where: {
-        userId,
-        used: false,
-      },
-      data: {
-        used: true,
-      },
-    });
-  }
+      return this.prisma.emailChangeToken.updateMany({
+        where: {
+          userId,
+          used: false,
+        },
+        data: {
+          used: true,
+        },
+      });
+    }
   async updateEmail(userId: string, newEmail: string) {
-    return this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        email: newEmail,
-      },
-    });
-  }
-  // async resetFailedAttempts(userId: string) {
-  //   return this.prisma.user.update({
-  //     where: { id: userId },
-  //     data: {
-  //       failedAuthAttempts: 0,
-  //       authLockedUntil: null,
-  //     },
-  //   });
-  // }
+      return this.prisma.user.update({
+        where: { id: userId },
+        data: {
+          email: newEmail,
+        },
+      });
+    }
+    // async resetFailedAttempts(userId: string) {
+    //   return this.prisma.user.update({
+    //     where: { id: userId },
+    //     data: {
+    //       failedAuthAttempts: 0,
+    //       authLockedUntil: null,
+    //     },
+    //   });
+    // }
 
-}
+  }
 

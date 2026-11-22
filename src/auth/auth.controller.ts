@@ -19,6 +19,8 @@ import { VerifyActDto } from './dto/verify-account.dto';
 import { RequestEmailChangeDto } from './dto/request-email-change.dto';
 import { VerifyEmailChangeDto } from './dto/verify-email-change';
 import { ReauthenticationService } from './reauthentication/reauthentication.service';
+import { VerifyEmailDto } from './dto/verify-email.dto';
+import { ResendVerificationDto } from './dto/resend-verification.dto';
 
 @Controller('auth')
 export class AuthController {
@@ -35,8 +37,34 @@ export class AuthController {
   @Post('signup')
   async createUser(@Body() user: RegisterDto) {
     await this.authService.register(user);
-    return { message: 'Signup successful redirecting', status: true };
+    return {
+      message: 'Registration successful. Please check your email to verify your account.',
+      status: true,
+    };
+    // return { message: 'Signup successful redirecting', status: true };
   }
+  @AllowAnonymous()
+  @Post('verify-email')
+  async verifyEmail(@Body() dto: VerifyEmailDto) {
+    const verifyEmailExpirationMs = ms(this.authConfiguration.jwtVerifyEmailExpiration);
+    await this.authService.verifyEmail(dto);
+
+    return {
+      message: 'Email verified successfully. You can now log in.',
+      status: true,
+    };
+  }
+  @AllowAnonymous()
+@Post('resend-verification')
+async resendVerification(@Body() dto: ResendVerificationDto) {
+  await this.authService.resendVerification(dto);
+
+  return {
+    message:
+      'If an unverified account exists for that email, a verification link will be sent.',
+    status: true,
+  };
+}
   @AllowAnonymous()
   @Post('login')
   async login(@Body() login: LoginDto, @Res({ passthrough: true }) res: Response) {
@@ -753,33 +781,66 @@ export class AuthController {
     this.cookieService.clearCookie(res, 'accessToken');
     return { message: 'Logout successful', status: true };
   }
+  // @Get('token-info')
+  // tokenInfo(@Req() req: Request) {
+  //   const accessToken = this.cookieService.getAuthCookie(req, 'accessToken');
+
+  //   if (!accessToken) {
+  //     throw new UnauthorizedException('No access token provided');
+  //   }
+
+  //   try {
+  //     const decoded = this.jwtService.verify(accessToken, {
+  //       secret: this.authConfiguration.jwtAccessSecret,
+  //       audience: this.authConfiguration.jwtAudience,
+  //       issuer: this.authConfiguration.jwtIssuer
+  //     });
+
+  //     if (!decoded?.exp) {
+  //       throw new UnauthorizedException('Invalid token payload');
+  //     }
+
+  //     // Convert expiration time from seconds to milliseconds
+  //     const accessTokenExpireAt = decoded.exp * 1000;
+
+  //     return { accessTokenExpireAt };
+  //   } catch (err) {
+  //     console.error('Token verification failed:', err);
+  //     throw new UnauthorizedException('Access token invalid or expired');
+  //   }
+  // }
+
+  @AllowAnonymous()
   @Get('token-info')
   tokenInfo(@Req() req: Request) {
-    const accessToken = this.cookieService.getAuthCookie(req, 'accessToken');
+    const accessToken = this.cookieService.getAuthCookie(
+      req,
+      'accessToken',
+    );
 
     if (!accessToken) {
       throw new UnauthorizedException('No access token provided');
     }
 
+    let decoded: any;
+
     try {
-      const decoded = this.jwtService.verify(accessToken, {
+      decoded = this.jwtService.verify(accessToken, {
         secret: this.authConfiguration.jwtAccessSecret,
         audience: this.authConfiguration.jwtAudience,
-        issuer: this.authConfiguration.jwtIssuer
+        issuer: this.authConfiguration.jwtIssuer,
       });
-
-      if (!decoded?.exp) {
-        throw new UnauthorizedException('Invalid token payload');
-      }
-
-      // Convert expiration time from seconds to milliseconds
-      const accessTokenExpireAt = decoded.exp * 1000;
-
-      return { accessTokenExpireAt };
-    } catch (err) {
-      console.error('Token verification failed:', err);
+    } catch {
       throw new UnauthorizedException('Access token invalid or expired');
     }
+
+    if (!decoded?.exp) {
+      throw new UnauthorizedException('Invalid token payload');
+    }
+
+    return {
+      accessTokenExpireAt: decoded.exp * 1000,
+    };
   }
   // @Post('request-email-change')
   // requestEmailChange(

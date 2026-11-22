@@ -18,22 +18,6 @@ const brevo = new BrevoClient({
   maxRetries: 2,
 });
 
-// const sendEmail = (
-//   to: string,
-//   subject: string,
-//   html: string,
-// ) => {
-//   return brevo.transactionalEmails.sendTransacEmail({
-//     sender: {
-//       name: senderName,
-//       email: senderEmail,
-//     },
-//     to: [{ email: to }],
-//     subject,
-//     htmlContent: html,
-//   });
-// };
-
 const sendEmail = async (
   to: string,
   subject: string,
@@ -329,10 +313,44 @@ const sendEmailChangeVerification = (to: string, token: string) => {
 
   return sendEmail(to, 'Confirm Your Email Change', html);
 };
+const sendEmailVerification = (to: string, token: string) => {
+  const verifyUrl = `${process.env.FRONTEND_URL}/auth/verify-email?token=${encodeURIComponent(token)}`;
+
+  const html = emailLayout(`
+    ${emailHeading('Verify Your Email Address')}
+
+    ${emailParagraph(
+    'Welcome to Nestfinity! We are happy to have you here.',
+  )}
+
+    ${emailParagraph(
+    'Before you can access your account, please verify that you own this email address.',
+  )}
+
+    ${emailButton(verifyUrl, 'Verify My Email')}
+
+    ${emailParagraph(
+    'For your security, this verification link will expire in 15 minutes.',
+  )}
+
+    <p style="
+      margin: 20px 0 0;
+      color: #aaa39c;
+      font-size: 12px;
+      line-height: 1.7;
+    ">
+      If you did not create a Nestfinity account, you can safely
+      ignore this email.
+    </p>
+  `);
+
+  return sendEmail(to, 'Verify Your Nestfinity Email', html);
+};
 
 export {
   sendResetPasswordEmail,
   sendRecoverAccountEmail,
   sendWarningRecoverAccount,
   sendEmailChangeVerification,
+  sendEmailVerification,
 };
