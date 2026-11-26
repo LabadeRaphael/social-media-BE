@@ -46,7 +46,9 @@ export class AuthController {
   @AllowAnonymous()
   @Post('verify-email')
   async verifyEmail(@Body() dto: VerifyEmailDto) {
-    const verifyEmailExpirationMs = ms(this.authConfiguration.jwtVerifyEmailExpiration);
+    console.log("verify-email");
+    
+    // const verifyEmailExpirationMs = ms(this.authConfiguration.jwtVerifyEmailExpiration);
     await this.authService.verifyEmail(dto);
 
     return {
