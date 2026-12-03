@@ -71,9 +71,10 @@ model Participant {
   clearedAt      DateTime?
   userId         String
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  conversation   Conversation @relation(fields: [conversationId], references: [id])
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 
   @@unique([userId, conversationId]) // one entry per user per conversation
+  @@index([conversationId])
 }
 
 model Message {
@@ -92,10 +93,13 @@ model Message {
   sender    User        @relation("UserMessages", fields: [senderId], references: [id], onDelete: Cascade)
 
   conversationId String
-  conversation   Conversation @relation(fields: [conversationId], references: [id])
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 
   // Backlink for lastMessage
   Conversation Conversation? @relation("ConversationLastMessage")
+
+  @@index([conversationId, createdAt])
+  @@index([senderId])
 }
 
 model PasswordResetToken {
@@ -113,7 +117,7 @@ model PasswordResetToken {
 model RecoverAccountToken {
   id          String   @id @default(uuid())
   hashedToken String   @unique
-  userId      String
+  userId      String   @unique
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt   DateTime @default(now())
   expiresAt   DateTime

@@ -583,11 +583,118 @@ export class AuthService {
   //     throw new BadRequestException(error.message || 'An error occurred.');
   //   }
   // }
+  // async verifyRecoverAccount(dto: VerifyActDto) {
+  //   const { token } = dto;
+
+  //   try {
+  //     // 1. Verify JWT
+  //     const payload = await this.jwtService.verifyAsync(token, {
+  //       secret: this.authConfiguration.jwtRecoverAccountSecret,
+  //       audience: this.authConfiguration.jwtAudience,
+  //       issuer: this.authConfiguration.jwtIssuer,
+  //     });
+
+  //     const userId = payload.sub;
+
+  //     // 2. Get user
+  //     const user = await this.usersService.findById(userId);
+
+  //     if (!user) {
+  //       throw new UnauthorizedException(
+  //         'Invalid recovery token or user not found',
+  //       );
+  //     }
+
+  //     // 3. Check account eligibility
+  //     if (!user.isDeleted || !user.deletedAt) {
+  //       return {
+  //         status: true,
+  //         message: 'If this recovery request is valid, the account will be restored.',
+  //       };
+  //     }
+
+  //     // 4. Check the 30-day account recovery deadline
+  //     const recoveryDeadline = new Date(
+  //       user.deletedAt.getTime() + 30 * 24 * 60 * 60 * 1000,
+  //     );
+
+  //     if (recoveryDeadline <= new Date()) {
+  //       throw new GoneException(
+  //         'Account recovery period has expired.',
+  //       );
+  //     }
+
+  //     // 5. Get stored token
+  //     const tokenRecord = await this.usersService.findRecoverToken(userId);
+
+  //     if (!tokenRecord) {
+  //       throw new BadRequestException(
+  //         'Recovery link is invalid or already used.',
+  //       );
+  //     }
+
+  //     // 6. Validate token hash
+  //     const match = await bcrypt.compare(token, tokenRecord.hashedToken);
+
+  //     if (!match) {
+  //       throw new ForbiddenException('Invalid recovery token');
+  //     }
+
+  //     // 7. Check used
+  //     if (tokenRecord.used) {
+  //       throw new BadRequestException(
+  //         'Recovery link already used. Please request a new one.',
+  //       );
+  //     }
+
+  //     // 8. Check token expiry
+  //     if (tokenRecord.expiresAt <= new Date()) {
+  //       throw new GoneException(
+  //         'Recovery link has expired. Please request a new one.',
+  //       );
+  //     }
+
+  //     // 9. Restore account
+  //     await this.usersService.restoreAccount(userId);
+
+  //     // 10. Security cleanup
+  //     await this.usersService.updateRecoverTokenState(userId);
+  //     await this.usersService.deleteAllRefreshTokens(userId);
+  //     await this.usersService.deleteRecoverToken(userId);
+
+  //     return {
+  //       status: true,
+  //       message: 'Account successfully restored',
+  //     };
+
+  //   } catch (error) {
+  //     if (error instanceof HttpException) {
+  //       throw error;
+  //     }
+
+  //     if (error instanceof Error && error.name === 'TokenExpiredError') {
+  //       throw new GoneException(
+  //         'Recovery link has expired. Please request a new one.',
+  //       );
+  //     }
+
+  //     if (error instanceof Error && error.name === 'JsonWebTokenError') {
+  //       throw new BadRequestException('Invalid recovery token.');
+  //     }
+
+  //     throw new InternalServerErrorException(
+  //       'Unable to recover account. Please try again.',
+  //     );
+  //   }
+  // }
+
+
+
   async verifyRecoverAccount(dto: VerifyActDto) {
     const { token } = dto;
 
     try {
-      // 1. Verify JWT
+      // 1. Verify JWT signature and claims.
       const payload = await this.jwtService.verifyAsync(token, {
         secret: this.authConfiguration.jwtRecoverAccountSecret,
         audience: this.authConfiguration.jwtAudience,
@@ -596,75 +703,16 @@ export class AuthService {
 
       const userId = payload.sub;
 
-      // 2. Get user
-      const user = await this.usersService.findById(userId);
-
-      if (!user) {
-        throw new UnauthorizedException(
-          'Invalid recovery token or user not found',
-        );
+      if (!userId || typeof userId !== "string") {
+        throw new BadRequestException("Invalid recovery token.");
       }
 
-      // 3. Check account eligibility
-      if (!user.isDeleted || !user.deletedAt) {
-        return {
-          status: true,
-          message: 'If this recovery request is valid, the account will be restored.',
-        };
-      }
-
-      // 4. Check the 30-day account recovery deadline
-      const recoveryDeadline = new Date(
-        user.deletedAt.getTime() + 30 * 24 * 60 * 60 * 1000,
-      );
-
-      if (recoveryDeadline <= new Date()) {
-        throw new GoneException(
-          'Account recovery period has expired.',
-        );
-      }
-
-      // 5. Get stored token
-      const tokenRecord = await this.usersService.findRecoverToken(userId);
-
-      if (!tokenRecord) {
-        throw new BadRequestException(
-          'Recovery link is invalid or already used.',
-        );
-      }
-
-      // 6. Validate token hash
-      const match = await bcrypt.compare(token, tokenRecord.hashedToken);
-
-      if (!match) {
-        throw new ForbiddenException('Invalid recovery token');
-      }
-
-      // 7. Check used
-      if (tokenRecord.used) {
-        throw new BadRequestException(
-          'Recovery link already used. Please request a new one.',
-        );
-      }
-
-      // 8. Check token expiry
-      if (tokenRecord.expiresAt <= new Date()) {
-        throw new GoneException(
-          'Recovery link has expired. Please request a new one.',
-        );
-      }
-
-      // 9. Restore account
-      await this.usersService.restoreAccount(userId);
-
-      // 10. Security cleanup
-      await this.usersService.updateRecoverTokenState(userId);
-      await this.usersService.deleteAllRefreshTokens(userId);
-      await this.usersService.deleteRecoverToken(userId);
+      // 2. Validate token and restore account.
+      await this.usersService.restoreAccountWithToken(userId, token);
 
       return {
         status: true,
-        message: 'Account successfully restored',
+        message: "Account successfully restored.",
       };
 
     } catch (error) {
@@ -672,21 +720,29 @@ export class AuthService {
         throw error;
       }
 
-      if (error instanceof Error && error.name === 'TokenExpiredError') {
+      if (
+        error instanceof Error &&
+        error.name === "TokenExpiredError"
+      ) {
         throw new GoneException(
-          'Recovery link has expired. Please request a new one.',
+          "Recovery link has expired. Please request a new one.",
         );
       }
 
-      if (error instanceof Error && error.name === 'JsonWebTokenError') {
-        throw new BadRequestException('Invalid recovery token.');
+      if (
+        error instanceof Error &&
+        error.name === "JsonWebTokenError"
+      ) {
+        throw new BadRequestException("Invalid recovery token.");
       }
 
       throw new InternalServerErrorException(
-        'Unable to recover account. Please try again.',
+        "Unable to recover account. Please try again.",
       );
     }
   }
+
+
   async isGoogleAccountLinked(userId: string, googleId: string) {
     return this.usersService.isGoogleAccountLinked(userId, googleId);
   }
