@@ -1,4 +1,4 @@
-import { sendEmailChangeVerification, sendEmailVerification, sendRecoverAccountEmail, sendResetPasswordEmail, sendWarningRecoverAccount } from './../utils/mailer';
+import { sendEmailChangeVerification, sendEmailVerification, sendOldEmailChangeConfirmation, sendRecoverAccountEmail, sendResetPasswordEmail, sendWarningRecoverAccount } from './../utils/mailer';
 import { BadRequestException, Body, ForbiddenException, GoneException, Inject, Injectable, InternalServerErrorException, UnauthorizedException, NotFoundException, HttpException, ConflictException } from '@nestjs/common';
 import { UsersService } from './../users/users.service';
 import { LoginDto } from './dto/login.dto';
@@ -26,6 +26,12 @@ type SafeUser = {
   email: string;
   userName: string;
 };
+type TokenPurpose =
+  | "email-verification"
+  | "resend-email-verification"
+  | "password-reset"
+  | "account-recovery"
+  | "email-change";
 @Injectable()
 export class AuthService {
   constructor(
@@ -48,6 +54,21 @@ export class AuthService {
     return new Date(Date.now() + duration);
   }
 
+  private generateSecureToken(type: TokenPurpose) {
+    const token = randomBytes(32).toString('hex');
+
+    const tokenHash = createHash('sha256')
+      .update(token)
+      .digest('hex');
+
+    return {
+      token,
+      tokenHash,
+      type
+    };
+  }
+
+
   // async register(user: RegisterDto) {
   //   const hashedPassword = await bcrypt.hash(user.password, 10);
   //   return this.usersService.register(user, hashedPassword);
@@ -64,26 +85,20 @@ export class AuthService {
     );
 
     // 3. Generate a secure random verification token.
-    const verificationToken = randomBytes(32).toString('hex');
+    const { token: verificationToken, tokenHash } = this.generateSecureToken("email-verification");
 
-    // 4. Hash the token before storing it.
-    const tokenHash = createHash('sha256')
-      .update(verificationToken)
-      .digest('hex');
-
-    // 5. Set the token expiration.
-    // const expiresAt = this.getExpiryDate('15m');
+    // 4. Set the token expiration.
     const expiresAt = this.getExpiryDate(
       this.authConfiguration.jwtVerifyEmailExpiration!,
     );
-    // 6. Save the hashed token.
+    // 5. Save the hashed token.
     await this.usersService.saveEmailVerificationToken(
       newUser.id,
       tokenHash,
       expiresAt,
     );
 
-    // 7. Send the original token to the user's email.
+    // 76. Send the original token to the user's email.
     await sendEmailVerification(
       newUser.email,
       verificationToken,
@@ -211,16 +226,16 @@ export class AuthService {
 
     return recoverActToken;
   }
-  private async generateChangeEmailToken(user: User, newEmail: string) {
-    return this.signToken(
-      user.id,
-      this.authConfiguration.jwtChangeEmailExpiration!,
-      this.authConfiguration.jwtChangeEmailSecret!,
-      {
-        newEmail,
-      }
-    );
-  }
+  // private async generateChangeEmailToken(user: User, newEmail: string) {
+  //   return this.signToken(
+  //     user.id,
+  //     this.authConfiguration.jwtChangeEmailExpiration!,
+  //     this.authConfiguration.jwtChangeEmailSecret!,
+  //     {
+  //       newEmail,
+  //     }
+  //   );
+  // }
 
   async generateAndSendRecoverToken(
 
@@ -890,15 +905,8 @@ export class AuthService {
     }
 
     // Generate a new secure token.
-    const verificationToken = randomBytes(32).toString('hex');
+    const { token: resendVerifyToken, tokenHash } = this.generateSecureToken("resend-email-verification");
 
-    // Hash the token before storing it.
-    const tokenHash = createHash('sha256')
-      .update(verificationToken)
-      .digest('hex');
-
-    // Set a 15-minute expiration.
-    // const expiresAt = this.getExpiryDate('15m');
     const expiresAt = this.getExpiryDate(
       this.authConfiguration.jwtVerifyEmailExpiration!,
     );
@@ -910,7 +918,7 @@ export class AuthService {
     );
 
     // Send the original token to the user's email.
-    await sendEmailVerification(user.email, verificationToken);
+    await sendEmailVerification(user.email, resendVerifyToken);
   }
   // async refreshToken(oldRefreshToken?: string) {
 
@@ -1082,31 +1090,45 @@ export class AuthService {
       );
     }
 
-    const changeEmailToken =
-      await this.generateChangeEmailToken(user, newEmail);
+    // Generate two independent secure tokens.
+    const {
+      token: oldEmailToken,
+      tokenHash: oldEmailTokenHash,
+    } = this.generateSecureToken('email-change');
+
+    const {
+      token: newEmailToken,
+      tokenHash: newEmailTokenHash,
+    } = this.generateSecureToken('email-change');
 
     const expiresAt = this.getExpiryDate(
       this.authConfiguration.jwtChangeEmailExpiration!,
     );
 
-    const hashedEmailChangeToken = await bcrypt.hash(
-      changeEmailToken,
-      10,
-    );
-
-    await this.usersService.saveEmailChangeToken(
+    // Save the pending request and both hashed tokens.
+    await this.usersService.createPendingEmailChange(
       user.id,
-      hashedEmailChangeToken,
+      user.email,
+      normalizedNewEmail,
       expiresAt,
+      oldEmailTokenHash,
+      newEmailTokenHash,
     );
 
+    // Send confirmation to the existing email.
+    await sendOldEmailChangeConfirmation(
+      user.email,
+      oldEmailToken,
+    );
+
+    // Send verification to the proposed new email.
     await sendEmailChangeVerification(
-      newEmail,
-      changeEmailToken,
+      normalizedNewEmail,
+      newEmailToken,
     );
 
     return {
-      message: 'Verification sent to new email',
+      message: 'Confirmation links sent to both email addresses.',
       status: true,
     };
   }

@@ -34,7 +34,7 @@ model User {
   blockedUsers           User[]                  @relation("UserBlocks")
   blockedBy              User[]                  @relation("UserBlocks")
   RecoverAccountToken    RecoverAccountToken[]
-  EmailChangeToken       EmailChangeToken[]
+  pendingEmailChange     PendingEmailChange?
   oauthAccounts          OAuthAccount[]
   reauthenticationProofs ReauthenticationProof[]
 
@@ -136,17 +136,54 @@ model EmailVerificationToken {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
-model EmailChangeToken {
-  id          String   @id @default(uuid())
-  hashedToken String   @unique
-  userId      String
-  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  createdAt   DateTime @default(now())
-  expiresAt   DateTime
-  used        Boolean  @default(false)
+model PendingEmailChange {
+  id       String @id @default(uuid())
+  userId   String @unique
+  oldEmail String
+  newEmail String
 
-  @@index([userId, hashedToken])
+  oldEmailConfirmedAt DateTime?
+  newEmailVerifiedAt  DateTime?
+
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  tokens EmailChangeToken[]
+
+  @@unique([newEmail])
+  @@index([expiresAt])
 }
+
+model EmailChangeToken {
+  id          String @id @default(uuid())
+  hashedToken String @unique
+
+  pendingEmailChangeId String
+  purpose              EmailChangeTokenPurpose
+
+  createdAt DateTime  @default(now())
+  expiresAt DateTime
+  usedAt    DateTime?
+
+  pendingEmailChange PendingEmailChange @relation(fields: [pendingEmailChangeId], references: [id], onDelete: Cascade)
+
+  @@unique([pendingEmailChangeId, purpose])
+  @@index([expiresAt])
+}
+
+// model EmailChangeToken {
+//   id          String   @id @default(uuid())
+//   hashedToken String   @unique
+//   userId      String
+//   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+//   createdAt   DateTime @default(now())
+//   expiresAt   DateTime
+//   used        Boolean  @default(false)
+
+//   @@index([userId, hashedToken])
+// }
 
 model OAuthAccount {
   id                String   @id @default(uuid())
@@ -175,6 +212,11 @@ model ReauthenticationProof {
 
   @@index([userId, intent])
   @@index([expiresAt])
+}
+
+enum EmailChangeTokenPurpose {
+  OLD_EMAIL_CONFIRMATION
+  NEW_EMAIL_VERIFICATION
 }
 
 enum Theme {

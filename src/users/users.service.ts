@@ -9,6 +9,7 @@ import { AuthHelper } from 'src/auth/helpers/verify-password.helper';
 import { CloudinaryService } from 'src/cloudinary/cloudinary.service';
 import { randomBytes } from 'crypto';
 import { ReauthenticationService } from 'src/auth/reauthentication/reauthentication.service';
+import { EmailChangeTokenPurpose, Prisma } from '@prisma/client';
 
 @Injectable()
 export class UsersService {
@@ -306,7 +307,7 @@ export class UsersService {
 
     return Boolean(user?.password);
   }
-    
+
   async saveRecoverActToken(
     userId: string,
     hashedToken: string,
@@ -459,15 +460,350 @@ export class UsersService {
 
 
 
-  async saveEmailChangeToken(userId: string, hashedEmailChangeToken: string, expiresAt: Date) {
-    return this.prisma.emailChangeToken.create({
-      data: {
-        hashedToken: hashedEmailChangeToken,
+  // async saveEmailChangeToken(userId: string, hashedEmailChangeToken: string, expiresAt: Date) {
+  //   return this.prisma.emailChangeToken.create({
+  //     data: {
+  //       hashedToken: hashedEmailChangeToken,
+  //       userId,
+  //       expiresAt
+  //     },
+  //   });
+  // }
+
+  async createPendingEmailChange(
+    userId: string,
+    oldEmail: string,
+    newEmail: string,
+    expiresAt: Date,
+    oldEmailTokenHash: string,
+    newEmailTokenHash: string,
+  ) {
+    return this.prisma.pendingEmailChange.upsert({
+      where: { userId },
+
+      create: {
         userId,
-        expiresAt
+        oldEmail,
+        newEmail,
+        expiresAt,
+        tokens: {
+          create: [
+            {
+              hashedToken: oldEmailTokenHash,
+              purpose: EmailChangeTokenPurpose.OLD_EMAIL_CONFIRMATION,
+              expiresAt,
+            },
+            {
+              hashedToken: newEmailTokenHash,
+              purpose: EmailChangeTokenPurpose.NEW_EMAIL_VERIFICATION,
+              expiresAt,
+            },
+          ],
+        },
+      },
+
+      update: {
+        oldEmail,
+        newEmail,
+        oldEmailConfirmedAt: null,
+        newEmailVerifiedAt: null,
+        expiresAt,
+        tokens: {
+          deleteMany: {},
+          create: [
+            {
+              hashedToken: oldEmailTokenHash,
+              purpose: EmailChangeTokenPurpose.OLD_EMAIL_CONFIRMATION,
+              expiresAt,
+            },
+            {
+              hashedToken: newEmailTokenHash,
+              purpose: EmailChangeTokenPurpose.NEW_EMAIL_VERIFICATION,
+              expiresAt,
+            },
+          ],
+        },
       },
     });
   }
+
+  async confirmEmailChangeToken(tokenHash: string) {
+    const now = new Date();
+
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
+          const token = await tx.emailChangeToken.findUnique({
+            where: { hashedToken: tokenHash },
+            include: {
+              pendingEmailChange: {
+                include: {
+                  user: true,
+                },
+              },
+            },
+          });
+
+          if (!token || token.usedAt) {
+            throw new BadRequestException('Invalid or already used token');
+          }
+
+          if (
+            token.expiresAt <= now ||
+            token.pendingEmailChange.expiresAt <= now
+          ) {
+            throw new GoneException('Email change request has expired');
+          }
+
+          const pending = token.pendingEmailChange;
+          const user = pending.user;
+
+          if (user.isDeleted || user.email !== pending.oldEmail) {
+            throw new BadRequestException('This email change request is no longer valid');
+          }
+
+          // Claim the token so it cannot be used twice.
+          const claimedToken = await tx.emailChangeToken.updateMany({
+            where: {
+              id: token.id,
+              usedAt: null,
+              expiresAt: { gt: now },
+            },
+            data: {
+              usedAt: now,
+            },
+          });
+
+          if (claimedToken.count !== 1) {
+            throw new BadRequestException('Invalid or already used token');
+          }
+
+          // Record the confirmation based on the token's purpose.
+          if (
+            token.purpose ===
+            EmailChangeTokenPurpose.OLD_EMAIL_CONFIRMATION
+          ) {
+            const confirmation = await tx.pendingEmailChange.updateMany({
+              where: {
+                id: pending.id,
+                oldEmailConfirmedAt: null,
+                expiresAt: { gt: now },
+              },
+              data: {
+                oldEmailConfirmedAt: now,
+              },
+            });
+            if (confirmation.count !== 1) {
+              throw new BadRequestException(
+                'Old email confirmation could not be recorded.',
+              );
+            }
+          } else if (
+            token.purpose ===
+            EmailChangeTokenPurpose.NEW_EMAIL_VERIFICATION
+          ) {
+            const confirmation = await tx.pendingEmailChange.updateMany({
+              where: {
+                id: pending.id,
+                newEmailVerifiedAt: null,
+                expiresAt: { gt: now },
+              },
+              data: {
+                newEmailVerifiedAt: now,
+              },
+            });
+            if (confirmation.count !== 1) {
+              throw new BadRequestException(
+                'New email confirmation could not be recorded.',
+              );
+            }
+          } else {
+            throw new BadRequestException('Invalid email change token purpose');
+          }
+
+          const updatedPending =
+            await tx.pendingEmailChange.findUnique({
+              where: { id: pending.id },
+            });
+
+          if (!updatedPending) {
+            throw new BadRequestException('Email change request not found');
+          }
+
+          // Both confirmations are required.
+          if (
+            !updatedPending.oldEmailConfirmedAt ||
+            !updatedPending.newEmailVerifiedAt
+          ) {
+            return {
+              status: true,
+              completed: false,
+              message: 'Confirmation received. Waiting for the other email confirmation.',
+            };
+          }
+
+          // Change the email only if the original email is still current.
+          const updatedUser = await tx.user.updateMany({
+            where: {
+              id: user.id,
+              email: pending.oldEmail,
+              isDeleted: false,
+            },
+            data: {
+              email: pending.newEmail,
+              emailVerifiedAt: now,
+            },
+          });
+
+          if (updatedUser.count !== 1) {
+            throw new ConflictException(
+              'Your email has changed or this request is no longer valid',
+            );
+          }
+
+          // Revoke existing refresh-token sessions.
+          await tx.refreshToken.deleteMany({
+            where: { userId: user.id },
+          });
+
+          // Deleting the pending request also deletes its tokens through
+          // the schema's onDelete: Cascade relation.
+          await tx.pendingEmailChange.delete({
+            where: { id: pending.id },
+          });
+
+          return {
+            status: true,
+            completed: true,
+            message: 'Email address successfully changed',
+          };
+        },
+        {
+          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+        },
+      );
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new ConflictException('This email address is already in use');
+      }
+
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2034'
+      ) {
+        throw new ConflictException(
+          'This confirmation is being processed. Please try again.',
+        );
+      }
+
+      throw error;
+    }
+  }
+
+  async findPendingEmailChange(userId: string) {
+    return this.prisma.pendingEmailChange.findUnique({
+      where: { userId },
+      include: {
+        tokens: true,
+      },
+    });
+  }
+
+  async updateEmailChangeConfirmation(
+    pendingEmailChangeId: string,
+    purpose: EmailChangeTokenPurpose,
+  ) {
+    const confirmedAt = new Date();
+
+    return this.prisma.pendingEmailChange.update({
+      where: { id: pendingEmailChangeId },
+      data:
+        purpose === EmailChangeTokenPurpose.OLD_EMAIL_CONFIRMATION
+          ? { oldEmailConfirmedAt: confirmedAt }
+          : { newEmailVerifiedAt: confirmedAt },
+    });
+  }
+
+  async deletePendingEmailChange(userId: string) {
+    return this.prisma.pendingEmailChange.deleteMany({
+      where: { userId },
+    });
+  }
+  async completeEmailChange(userId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const pending = await tx.pendingEmailChange.findUnique({
+        where: { userId },
+      });
+
+      if (!pending) {
+        throw new NotFoundException(
+          'No pending email change request found.',
+        );
+      }
+
+      if (pending.expiresAt <= new Date()) {
+        throw new BadRequestException(
+          'This email change request has expired.',
+        );
+      }
+
+      if (
+        !pending.oldEmailConfirmedAt ||
+        !pending.newEmailVerifiedAt
+      ) {
+        throw new BadRequestException(
+          'Both email addresses must be confirmed.',
+        );
+      }
+
+      const user = await tx.user.findUnique({
+        where: { id: userId },
+        select: { email: true },
+      });
+
+      if (!user || user.email !== pending.oldEmail) {
+        throw new BadRequestException(
+          'Your account email has changed. Please start again.',
+        );
+      }
+
+      const existingUser = await tx.user.findUnique({
+        where: { email: pending.newEmail },
+        select: { id: true },
+      });
+
+      if (existingUser) {
+        throw new ConflictException(
+          'This email address is already associated with another account.',
+        );
+      }
+
+      await tx.user.update({
+        where: { id: userId },
+        data: {
+          email: pending.newEmail,
+          emailVerifiedAt: new Date(),
+        },
+      });
+
+      await tx.refreshToken.deleteMany({
+        where: { userId },
+      });
+
+      await tx.pendingEmailChange.delete({
+        where: { id: pending.id },
+      });
+
+      return {
+        message: 'Email address changed successfully.',
+        status: true,
+      };
+    });
+  }
+
 
   async saveEmailVerificationToken(
     userId: string,

@@ -313,6 +313,69 @@ const sendEmailChangeVerification = (to: string, token: string) => {
 
   return sendEmail(to, 'Confirm Your Email Change', html);
 };
+
+const sendOldEmailChangeConfirmation = (
+  to: string,
+  token: string,
+) => {
+  const confirmUrl = `${process.env.FRONTEND_URL}/auth/verify-email-change?token=${encodeURIComponent(token)}`;
+
+  const html = emailLayout(`
+    ${emailHeading('Confirm Email Change Request')}
+
+    ${emailParagraph(
+      'A request was made to change the email address associated with your Nestfinity account.',
+    )}
+
+    ${emailParagraph(
+      'To protect your account, we need you to confirm that you authorized this request using your current email address.',
+    )}
+
+    ${emailButton(confirmUrl, 'Confirm Email Change Request')}
+
+    ${emailParagraph(
+      'This is only the confirmation from your current email address. The new email address must also be verified before the change can be completed.',
+    )}
+
+    <div style="
+      margin-top: 24px;
+      padding: 16px;
+      background-color: #25211b;
+      border-radius: 6px;
+    ">
+      <p style="
+        margin: 0 0 8px;
+        color: #ffc244;
+        font-size: 14px;
+        font-weight: bold;
+      ">
+        Didn't request this change?
+      </p>
+
+      <p style="
+        margin: 0;
+        color: #fdf8f4;
+        font-size: 13px;
+        line-height: 1.8;
+      ">
+        Do not click the confirmation button. Your email address
+        will remain unchanged unless both email addresses are
+        successfully confirmed.
+      </p>
+    </div>
+
+    ${emailParagraph(
+      'For your security, this confirmation link will expire in 15 minutes.',
+    )}
+  `);
+
+  return sendEmail(
+    to,
+    'Confirm Email Change Request',
+    html,
+  );
+};
+
 const sendEmailVerification = (to: string, token: string) => {
   const verifyUrl = `${process.env.FRONTEND_URL}/auth/verify-email?token=${encodeURIComponent(token)}`;
 
@@ -352,5 +415,6 @@ export {
   sendRecoverAccountEmail,
   sendWarningRecoverAccount,
   sendEmailChangeVerification,
+  sendOldEmailChangeConfirmation,
   sendEmailVerification,
 };
