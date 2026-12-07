@@ -2,7 +2,6 @@ import { BadRequestException, ConflictException, ForbiddenException, GoneExcepti
 import { PrismaService } from '../prisma/prisma.service';
 import { handlePrismaError } from './../utils/prisma.error';
 import { LoginDto } from 'src/auth/dto/login.dto';
-import { ForgotPswDto } from 'src/auth/dto/forgot-psw.dto';
 import { RegisterDto } from 'src/auth/dto/register.dto';
 import * as bcrypt from 'bcrypt';
 import { AuthHelper } from 'src/auth/helpers/verify-password.helper';
@@ -177,15 +176,7 @@ export class UsersService {
       where: { email },
     });
   }
-  // async saveResetPswToken(userId: string, hashedPswToken: string, expiresAt: Date) {
-  //   return this.prisma.passwordResetToken.create({
-  //     data: {
-  //       hashedPswToken,
-  //       userId,
-  //       expiresAt
-  //     },
-  //   });
-  // }
+  
   async saveResetPswToken(
     userId: string,
     hashedPswToken: string,
@@ -458,18 +449,6 @@ export class UsersService {
     });
   }
 
-
-
-  // async saveEmailChangeToken(userId: string, hashedEmailChangeToken: string, expiresAt: Date) {
-  //   return this.prisma.emailChangeToken.create({
-  //     data: {
-  //       hashedToken: hashedEmailChangeToken,
-  //       userId,
-  //       expiresAt
-  //     },
-  //   });
-  // }
-
   async createPendingEmailChange(
     userId: string,
     oldEmail: string,
@@ -556,6 +535,8 @@ export class UsersService {
           }
 
           const pending = token.pendingEmailChange;
+          console.log("pending", pending);
+          
           const user = pending.user;
 
           if (user.isDeleted || user.email !== pending.oldEmail) {
@@ -872,28 +853,7 @@ export class UsersService {
       return true;
     });
   }
-  // async consumeReauthenticationProof(
-  //   userId: string,
-  //   intent: string,
-  //   tokenHash: string,
-  // ) {
-  //   const result = await this.prisma.reauthenticationProof.updateMany({
-  //     where: {
-  //       userId,
-  //       intent,
-  //       tokenHash,
-  //       usedAt: null,
-  //       expiresAt: {
-  //         gt: new Date(),
-  //       },
-  //     },
-  //     data: {
-  //       usedAt: new Date(),
-  //     },
-  //   });
-
-  //   return result.count === 1;
-  // }
+ 
   async findResetToken(userId: string) {
     console.log("userId", userId);
 
@@ -1046,111 +1006,6 @@ export class UsersService {
 
     });
   }
-  // async updateUser(
-  //   userId: string,
-  //   data: { userName?: string; password?: string; re_auth_psw: string },
-  //   avatar?: Express.Multer.File
-  // ) {
-  //   const updateData: any = {};
-
-  //   const user = await this.prisma.user.findUnique({
-  //     where: { id: userId },
-  //   });
-
-  //   if (!user) throw new NotFoundException('User not found');
-
-  //   // validate password input
-  //   if (!data.re_auth_psw) {
-  //     throw new BadRequestException('Password is required');
-  //   }
-
-  //   // verify password
-  //   await this.authHelper.verifyPasswordOrThrow(user.id, data.re_auth_psw);
-
-
-
-  //   // handle avatar
-  //   let avatarUrl: string | undefined;
-
-  //   if (avatar && !avatar.mimetype.startsWith('image/')) {
-  //     throw new BadRequestException('Only image files are allowed');
-  //   }
-
-  //   if (avatar) {
-  //     const uploadResult = await this.cloudinaryService.uploadFile(avatar);
-
-  //     if (!('secure_url' in uploadResult)) {
-  //       throw new BadRequestException('Cloudinary upload failed');
-  //     }
-
-  //     avatarUrl = uploadResult.secure_url;
-  //   }
-
-  //   // update fields
-  //   if (data.userName) updateData.userName = data.userName;
-
-  //   if (data.password) {
-  //     const hashedPassword = await bcrypt.hash(data.password, 10);
-  //     updateData.password = hashedPassword;
-  //   }
-
-  //   if (avatarUrl) {
-  //     updateData.avatarUrl = avatarUrl;
-  //   }
-
-  //   const updatedUser = await this.prisma.user.update({
-  //     where: { id: userId },
-  //     data: updateData,
-  //     select: {
-  //       id: true,
-  //       userName: true,
-  //       email: true,
-  //       avatarUrl: true,
-  //     },
-  //   });
-  //   return updatedUser;
-  // }
-
-  // async softDeleteUser(userId: string, password: string) {
-  //   const user = await this.prisma.user.findUnique({
-  //     where: { id: userId },
-  //   });
-  //   console.log(user);
-
-  //   if (!user) throw new ForbiddenException('User not found');
-  //   await this.authHelper.verifyPasswordOrThrow(
-  //     user.id,
-  //     password
-  //   );
-  //   // const passwordMatches = await bcrypt.compare(password, user.password);
-  //   // if (!passwordMatches) throw new ForbiddenException('Incorrect password');
-
-  //   // Soft delete
-  //   const deleteAccount = await this.prisma.user.update({
-  //     where: { id: userId },
-  //     data: {
-  //       isDeleted: true,
-  //       deletedAt: new Date(),
-  //     },
-  //     select: {
-  //       id: true,
-  //       userName: true,
-  //       email: true,
-  //       isDeleted: true
-  //     }
-
-  //   });
-  //   const deletionWarningState = await this.prisma.user.update({
-  //     where: { id: userId },
-  //     data: { deletionWarningSent: false },
-  //   })
-  //   console.log("deletionWarningState", deletionWarningState);
-
-  //   console.log(deleteAccount);
-
-  //   return deleteAccount
-
-  // }
   async updateUser(
     userId: string,
     data: {
@@ -1255,21 +1110,7 @@ export class UsersService {
       user: updatedUser,
     };
   }
-  // async createReauthenticationProof(
-  //   userId: string,
-  //   intent: string,
-  //   tokenHash: string,
-  //   expiresAt: Date,
-  // ) {
-  //   return this.prisma.reauthenticationProof.create({
-  //     data: {
-  //       userId,
-  //       intent,
-  //       tokenHash,
-  //       expiresAt,
-  //     },
-  //   });
-  // }
+  
   async softDeleteUser(userId: string, password: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -1382,11 +1223,7 @@ export class UsersService {
       where: { userId },
     });
   }
-  async deleteEmailChangeToken(userId: string) {
-    return this.prisma.emailChangeToken.deleteMany({
-      where: { userId },
-    });
-  }
+  
   async findRecoverToken(userId: string) {
     return this.prisma.recoverAccountToken.findFirst({
       where: {
@@ -1398,17 +1235,7 @@ export class UsersService {
       },
     });
   }
-  async findEmailChangeToken(userId: string) {
-    return this.prisma.emailChangeToken.findFirst({
-      where: {
-        userId,
-        used: false,
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
-    });
-  }
+  
   async restoreAccount(userId: string) {
     return this.prisma.user.update({
       where: { id: userId },
@@ -1430,17 +1257,7 @@ export class UsersService {
       },
     });
   }
-  async updateChangeEmailState(userId: string) {
-    return this.prisma.emailChangeToken.updateMany({
-      where: {
-        userId,
-        used: false,
-      },
-      data: {
-        used: true,
-      },
-    });
-  }
+  
   async updateEmail(userId: string, newEmail: string) {
     return this.prisma.user.update({
       where: { id: userId },
@@ -1449,15 +1266,6 @@ export class UsersService {
       },
     });
   }
-  // async resetFailedAttempts(userId: string) {
-  //   return this.prisma.user.update({
-  //     where: { id: userId },
-  //     data: {
-  //       failedAuthAttempts: 0,
-  //       authLockedUntil: null,
-  //     },
-  //   });
-  // }
 
 }
 

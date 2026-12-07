@@ -769,90 +769,15 @@ export class AuthService {
   }
 
   async verifyEmailChange(dto: VerifyEmailChangeDto) {
-    const { token } = dto;
+    const tokenHash = createHash('sha256')
+      .update(dto.token)
+      .digest('hex');
+    
+    const verifyEmail = await this.usersService.confirmEmailChangeToken(tokenHash);
+    console.log(verifyEmail);
+    return verifyEmail;
 
-    try {
-      // 1. Verify JWT
-      const payload = await this.jwtService.verifyAsync(token, {
-        secret: this.authConfiguration.jwtChangeEmailSecret,
-        audience: this.authConfiguration.jwtAudience,
-        issuer: this.authConfiguration.jwtIssuer,
-      });
-
-      const userId = payload.sub;
-      const newEmail = payload.newEmail;
-
-      // 2. Get user
-      const user = await this.usersService.findById(userId);
-      if (!user) {
-        throw new UnauthorizedException('Invalid token or user not found');
-      }
-
-      // 3. Get token record
-      const tokenRecord = await this.usersService.findEmailChangeToken(userId);
-
-      if (!tokenRecord) {
-        throw new BadRequestException(
-          'Email verification link is invalid or has already been used.',
-        );
-      }
-
-      // 4. Validate token hash
-      const match = await bcrypt.compare(token, tokenRecord.hashedToken);
-
-      if (!match) {
-        throw new ForbiddenException('Invalid email verification token');
-      }
-
-      // 5. Check used
-      if (tokenRecord.used) {
-        throw new BadRequestException(
-          'Verification link already used. Please request a new one.',
-        );
-      }
-
-      // 6. Check expiry
-      if (tokenRecord.expiresAt < new Date()) {
-        throw new GoneException(
-          'Email verification link has expired. Please request a new one.',
-        );
-      }
-
-      // 7. Check duplicate email (AFTER validation = better)
-      const existingEmail = await this.usersService.findByEmail(newEmail);
-      if (existingEmail) {
-        throw new BadRequestException('Email already in use');
-      }
-
-      // 8. Update email
-      await this.usersService.updateEmail(userId, newEmail);
-
-      // 9. Mark token used
-      await this.usersService.updateChangeEmailState(userId);
-
-      // 10. Security cleanup
-      await this.usersService.deleteAllRefreshTokens(userId);
-      await this.usersService.deleteEmailChangeToken(userId);
-
-      return {
-        status: true,
-        message: 'Email successfully updated',
-      };
-    } catch (error) {
-      if (error.name === 'TokenExpiredError') {
-        throw new BadRequestException(
-          'Email verification link has expired. Please request a new one.',
-        );
-      }
-
-      if (error.name === 'JsonWebTokenError') {
-        throw new BadRequestException('Invalid email verification token.');
-      }
-
-      throw new BadRequestException(error.message || 'An error occurred.');
-    }
   }
-
   async verifyEmail(dto: VerifyEmailDto) {
     // 1. Hash the token received from the frontend.
     const tokenHash = createHash('sha256')

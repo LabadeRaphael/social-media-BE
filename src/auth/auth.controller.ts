@@ -47,7 +47,7 @@ export class AuthController {
   @Post('verify-email')
   async verifyEmail(@Body() dto: VerifyEmailDto) {
     console.log("verify-email");
-    
+
     // const verifyEmailExpirationMs = ms(this.authConfiguration.jwtVerifyEmailExpiration);
     await this.authService.verifyEmail(dto);
 
@@ -57,16 +57,16 @@ export class AuthController {
     };
   }
   @AllowAnonymous()
-@Post('resend-verification')
-async resendVerification(@Body() dto: ResendVerificationDto) {
-  await this.authService.resendVerification(dto);
+  @Post('resend-verification')
+  async resendVerification(@Body() dto: ResendVerificationDto) {
+    await this.authService.resendVerification(dto);
 
-  return {
-    message:
-      'If an unverified account exists for that email, a verification link will be sent.',
-    status: true,
-  };
-}
+    return {
+      message:
+        'If an unverified account exists for that email, a verification link will be sent.',
+      status: true,
+    };
+  }
   @AllowAnonymous()
   @Post('login')
   async login(@Body() login: LoginDto, @Res({ passthrough: true }) res: Response) {
