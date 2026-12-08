@@ -1,8 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, GoneException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { handlePrismaError } from './../utils/prisma.error';
 import { LoginDto } from 'src/auth/dto/login.dto';
-import { RegisterDto } from 'src/auth/dto/register.dto';
+import { SignUpDto } from 'src/auth/dto/sign-up.dto';
 import * as bcrypt from 'bcrypt';
 import { AuthHelper } from 'src/auth/helpers/verify-password.helper';
 import { CloudinaryService } from 'src/cloudinary/cloudinary.service';
@@ -19,12 +18,12 @@ export class UsersService {
     private readonly reauthenticationService: ReauthenticationService,
   ) { }
 
-  async register(user: RegisterDto, hashedPassword: string) {
-
+  async signup(signUpDto: SignUpDto, hashedPassword: string) {
+    const { email , userName } = signUpDto
     return this.prisma.user.create({
       data: {
-        email: user.email,
-        userName: user.userName,
+        email: email,
+        userName: userName,
         password: hashedPassword,
       },
       select: {
@@ -36,8 +35,8 @@ export class UsersService {
   }
 
 
-  async login(login: LoginDto) {
-    const { email } = login;
+  async login(loginDto: LoginDto) {
+    const { email } = loginDto;
     const user = await this.prisma.user.findUnique({
       where: { email },
     });
@@ -146,29 +145,67 @@ export class UsersService {
     });
   }
 
-  async saveRefreshToken(userId: string, token: string, expiresAt: Date) {
-    try {
-      if (!userId || !token || !expiresAt) {
-        throw new Error('Invalid input: userId, token, and expiresAt are required');
-      }
+  async createSession(
+    id: string,
+    userId: string,
+    refreshTokenHash: string,
+    expiresAt: Date,
+  ) {
+    return this.prisma.session.create({
+      data: {
+        id,
+        userId,
+        refreshTokenHash,
+        expiresAt,
+      },
+    });
+  }
 
-      const user = await this.prisma.user.findUnique({ where: { id: userId } });
-      console.log("prisma user", user);
+  async rotateSessionRefreshToken(
+    sessionId: string,
+    userId: string,
+    oldTokenHash: string,
+    newTokenHash: string,
+    expiresAt: Date,
+  ) {
+    return this.prisma.session.updateMany({
+      where: {
+        id: sessionId,
+        userId,
+        refreshTokenHash: oldTokenHash,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      data: {
+        refreshTokenHash: newTokenHash,
+        expiresAt,
+      },
+    });
+  }
 
-      if (!user) {
-        throw new Error(`User not found`);
-      }
+  async revokeSession(sessionId: string, userId: string) {
+    return this.prisma.session.updateMany({
+      where: {
+        id: sessionId,
+        userId,
+        revokedAt: null,
+      },
+      data: {
+        revokedAt: new Date(),
+      },
+    });
+  }
 
-      const saved = await this.prisma.refreshToken.create({
-        data: { userId, token, expiresAt },
-      });
-      console.log('Saved refresh token:', saved);
-      return saved;
-    } catch (error) {
-      console.error('Failed to save refresh token:', error);
-      handlePrismaError(error);
-      throw error;
-    }
+  async revokeAllSessions(userId: string) {
+    return this.prisma.session.updateMany({
+      where: {
+        userId,
+        revokedAt: null,
+      },
+      data: {
+        revokedAt: new Date(),
+      },
+    });
   }
 
   async findByEmail(email: string) {
@@ -176,7 +213,7 @@ export class UsersService {
       where: { email },
     });
   }
-  
+
   async saveResetPswToken(
     userId: string,
     hashedPswToken: string,
@@ -262,9 +299,15 @@ export class UsersService {
         },
       });
 
-      // 4. Revoke existing sessions.
-      await tx.refreshToken.deleteMany({
-        where: { userId },
+      // 4. Revoke all existing sessions.
+      await tx.session.updateMany({
+        where: {
+          userId,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: now,
+        },
       });
 
       return true;
@@ -432,9 +475,15 @@ export class UsersService {
         );
       }
 
-      // 9. Revoke all existing refresh tokens.
-      await tx.refreshToken.deleteMany({
-        where: { userId },
+      // 9. Revoke existing session.
+      await tx.session.updateMany({
+        where: {
+          userId,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: now,
+        },
       });
 
       // 10. Delete the consumed recovery token.
@@ -536,7 +585,7 @@ export class UsersService {
 
           const pending = token.pendingEmailChange;
           console.log("pending", pending);
-          
+
           const user = pending.user;
 
           if (user.isDeleted || user.email !== pending.oldEmail) {
@@ -642,9 +691,15 @@ export class UsersService {
             );
           }
 
-          // Revoke existing refresh-token sessions.
-          await tx.refreshToken.deleteMany({
-            where: { userId: user.id },
+          // Revoke existing sessions.
+          await tx.session.updateMany({
+            where: {
+              userId: user.id,
+              revokedAt: null,
+            },
+            data: {
+              revokedAt: now,
+            },
           });
 
           // Deleting the pending request also deletes its tokens through
@@ -714,6 +769,7 @@ export class UsersService {
     });
   }
   async completeEmailChange(userId: string) {
+    const now = new Date();
     return this.prisma.$transaction(async (tx) => {
       const pending = await tx.pendingEmailChange.findUnique({
         where: { userId },
@@ -770,8 +826,14 @@ export class UsersService {
         },
       });
 
-      await tx.refreshToken.deleteMany({
-        where: { userId },
+      await tx.session.updateMany({
+        where: {
+          userId,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: now,
+        },
       });
 
       await tx.pendingEmailChange.delete({
@@ -853,7 +915,7 @@ export class UsersService {
       return true;
     });
   }
- 
+
   async findResetToken(userId: string) {
     console.log("userId", userId);
 
@@ -895,39 +957,6 @@ export class UsersService {
       where: { id: userId },
     });
   }
-
-  async deleteAllRefreshTokens(userId: string) {
-    return this.prisma.refreshToken.deleteMany({
-      where: { userId },
-    });
-  }
-
-  async logout(refreshToken: string) {
-
-    const token = await this.prisma.refreshToken.findFirst({
-      where: { token: refreshToken },
-    });
-    if (token) {
-      await this.prisma.refreshToken.delete({
-        where: { id: token.id },
-      });
-    }
-  }
-
-  async validateRefreshToken(oldRefreshToken: string) {
-    return this.prisma.refreshToken.findFirst({
-      where: { token: oldRefreshToken },
-    });
-  }
-
-  async deleteRefreshToken(oldRefreshToken: string) {
-    await this.prisma.refreshToken.deleteMany({
-      where: {
-        token: oldRefreshToken,
-      },
-    });
-  }
-
 
   async getUserByUsername(normalized: string, currentUserId: string) {
     return this.prisma.user.findMany({
@@ -1093,15 +1122,32 @@ export class UsersService {
       };
     }
 
-    const updatedUser = await this.prisma.user.update({
-      where: { id: userId },
-      data: updateData,
-      select: {
-        id: true,
-        userName: true,
-        email: true,
-        avatarUrl: true,
-      },
+    const updatedUser = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.user.update({
+        where: { id: userId },
+        data: updateData,
+        select: {
+          id: true,
+          userName: true,
+          email: true,
+          avatarUrl: true,
+        },
+      });
+
+      // Revoke existing sessions only when the password changes.
+      if (updateData.password !== undefined) {
+        await tx.session.updateMany({
+          where: {
+            userId,
+            revokedAt: null,
+          },
+          data: {
+            revokedAt: new Date(),
+          },
+        });
+      }
+
+      return updated;
     });
 
     return {
@@ -1110,8 +1156,9 @@ export class UsersService {
       user: updatedUser,
     };
   }
-  
+
   async softDeleteUser(userId: string, password: string) {
+    const now = new Date();
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
     });
@@ -1144,9 +1191,15 @@ export class UsersService {
         throw new BadRequestException('Account is already deleted.');
       }
 
-      // Revoke all existing sessions.
-      await tx.refreshToken.deleteMany({
-        where: { userId },
+      // Revoke all sessions.
+      await tx.session.updateMany({
+        where: {
+          userId,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: now,
+        },
       });
 
       return tx.user.findUnique({
@@ -1162,6 +1215,7 @@ export class UsersService {
   }
 
   async softDeleteUserWithGoogle(userId: string, googleId: string) {
+    const now = new Date();
     // 1. Find the Google identity linked to this Nestfinity account.
     const account = await this.prisma.oAuthAccount.findFirst({
       where: {
@@ -1200,9 +1254,15 @@ export class UsersService {
         );
       }
 
-      // 3. Revoke all existing sessions.
-      await tx.refreshToken.deleteMany({
-        where: { userId },
+      // 3. Revoke all sessions.
+      await tx.session.updateMany({
+        where: {
+          userId,
+          revokedAt: null,
+        },
+        data: {
+          revokedAt: now,
+        },
       });
 
       // 4. Return the deleted account information.
@@ -1223,7 +1283,7 @@ export class UsersService {
       where: { userId },
     });
   }
-  
+
   async findRecoverToken(userId: string) {
     return this.prisma.recoverAccountToken.findFirst({
       where: {
@@ -1235,7 +1295,7 @@ export class UsersService {
       },
     });
   }
-  
+
   async restoreAccount(userId: string) {
     return this.prisma.user.update({
       where: { id: userId },
@@ -1257,7 +1317,7 @@ export class UsersService {
       },
     });
   }
-  
+
   async updateEmail(userId: string, newEmail: string) {
     return this.prisma.user.update({
       where: { id: userId },

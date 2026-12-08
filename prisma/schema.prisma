@@ -25,8 +25,7 @@ model User {
   failedAuthAttempts     Int                     @default(0)
   authLockedUntil        DateTime?
   deletionWarningSent    Boolean                 @default(false)
-  // profile       Profile?
-  refreshTokens          RefreshToken[]
+  sessions               Session[]
   resetTokens            PasswordResetToken[]
   // Relations
   messages               Message[]               @relation("UserMessages") // one user → many messages
@@ -42,13 +41,20 @@ model User {
   emailVerificationToken EmailVerificationToken?
 }
 
-model RefreshToken {
-  id        String   @id @default(uuid())
-  token     String
-  userId    String
-  createdAt DateTime @default(now())
-  expiresAt DateTime
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+model Session {
+  id               String   @id @default(uuid())
+  userId           String
+  refreshTokenHash String   @unique
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  expiresAt        DateTime
+  revokedAt        DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
 }
 
 model Conversation {
@@ -172,18 +178,6 @@ model EmailChangeToken {
   @@unique([pendingEmailChangeId, purpose])
   @@index([expiresAt])
 }
-
-// model EmailChangeToken {
-//   id          String   @id @default(uuid())
-//   hashedToken String   @unique
-//   userId      String
-//   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-//   createdAt   DateTime @default(now())
-//   expiresAt   DateTime
-//   used        Boolean  @default(false)
-
-//   @@index([userId, hashedToken])
-// }
 
 model OAuthAccount {
   id                String   @id @default(uuid())

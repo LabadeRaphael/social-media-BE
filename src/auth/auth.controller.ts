@@ -1,27 +1,45 @@
-import { GoogleOidcService } from './google/google-oidc.service';
 import * as oidc from 'openid-client';
-import authConfig from 'src/config/auth.config';
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Inject, InternalServerErrorException, Post, Put, Query, Req, Res, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
-import { AuthService } from './auth.service';
-import { LoginDto } from './dto/login.dto';
-import { AllowAnonymous } from 'src/decorators/public.decorator';
-import { Response, Request } from 'express';
-import { ForgotPswDto } from './dto/forgot-psw.dto';
-import { ResetPasswordDto } from './dto/reset-psw.dto';
-import { CookiesService } from './cookies.service';
-import { RegisterDto } from './dto/register.dto';
+import * as ms from 'ms';
+import { Request, Response } from 'express';
+
+import {
+  BadRequestException,
+  Body,
+  ConflictException,
+  Controller,
+  ForbiddenException,
+  Get,
+  Inject,
+  InternalServerErrorException,
+  Post,
+  Query,
+  Req,
+  Res,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
+
 import { JwtService } from '@nestjs/jwt';
 import { ConfigType } from '@nestjs/config';
-import { ConflictException } from '@nestjs/common';
-import * as ms from 'ms';
-import { RecoverDto } from './dto/recover-account.dto';
-import { VerifyActDto } from './dto/verify-account.dto';
-import { RequestEmailChangeDto } from './dto/request-email-change.dto';
-import { VerifyEmailChangeDto } from './dto/verify-email-change';
-import { ReauthenticationService } from './reauthentication/reauthentication.service';
-import { VerifyEmailDto } from './dto/verify-email.dto';
-import { ResendVerificationDto } from './dto/resend-verification.dto';
 
+import authConfig from 'src/config/auth.config';
+import { AllowAnonymous } from 'src/decorators/public.decorator';
+
+import { AuthService } from './auth.service';
+import { CookiesService } from './cookies.service';
+import { GoogleOidcService } from './google/google-oidc.service';
+import { ReauthenticationService } from './reauthentication/reauthentication.service';
+
+import { ForgotPswDto } from './dto/forgot-password.dto';
+import { LoginDto } from './dto/login.dto';
+import { RecoverDto } from './dto/recover-account.dto';
+import { SignUpDto } from './dto/sign-up.dto';
+import { RequestEmailChangeDto } from './dto/request-email-change.dto';
+import { ResendVerificationDto } from './dto/resend-verification.dto';
+import { ResetPasswordDto } from './dto/reset-password.dto';
+import { VerifyActDto } from './dto/verify-account.dto';
+import { VerifyEmailChangeDto } from './dto/verify-email-change.dto';
+import { VerifyEmailDto } from './dto/verify-email.dto';
 @Controller('auth')
 export class AuthController {
   constructor(
@@ -35,21 +53,20 @@ export class AuthController {
   ) { }
   @AllowAnonymous()
   @Post('signup')
-  async createUser(@Body() user: RegisterDto) {
-    await this.authService.register(user);
+  async signup(@Body() signUpDto: SignUpDto) {
+
+    await this.authService.signup(signUpDto);
+
     return {
       message: 'Registration successful. Please check your email to verify your account.',
       status: true,
     };
-    // return { message: 'Signup successful redirecting', status: true };
   }
   @AllowAnonymous()
   @Post('verify-email')
-  async verifyEmail(@Body() dto: VerifyEmailDto) {
-    console.log("verify-email");
+  async verifyEmail(@Body() verifyEmailDto: VerifyEmailDto) {
 
-    // const verifyEmailExpirationMs = ms(this.authConfiguration.jwtVerifyEmailExpiration);
-    await this.authService.verifyEmail(dto);
+    await this.authService.verifyEmail(verifyEmailDto);
 
     return {
       message: 'Email verified successfully. You can now log in.',
@@ -69,68 +86,21 @@ export class AuthController {
   }
   @AllowAnonymous()
   @Post('login')
-  async login(@Body() login: LoginDto, @Res({ passthrough: true }) res: Response) {
-    const tokens = await this.authService.login(login);
+  async login(@Body() loginDto: LoginDto, @Res({ passthrough: true }) res: Response) {
+
+    const tokens = await this.authService.login(loginDto);
     const { accessToken, refreshToken } = tokens
+
     const accessExpirationMs = ms(this.authConfiguration.jwtAccessExpiration);
     const refreshExpirationMs = ms(this.authConfiguration.jwtRefreshExpiration);
+
     this.cookieService.setAuthCookie(res, 'accessToken', accessToken, accessExpirationMs);
-    this.cookieService.setAuthCookie(res, 'refreshToken', refreshToken, refreshExpirationMs); // 7d
+    this.cookieService.setAuthCookie(res, 'refreshToken', refreshToken, refreshExpirationMs);
+
     return { message: 'Login successful redirecting', status: true };
 
   }
 
-  // @AllowAnonymous()
-  // @Get('google')
-  // async googleLogin(
-  //   @Res({ passthrough: true }) res: Response,
-  //   @Query('intent') intent?: string,
-  // ) {
-
-  //   const allowedIntents = ['login', 'delete-account'];
-
-  //   if (intent && !allowedIntents.includes(intent)) {
-  //     throw new BadRequestException('Invalid Google authorization intent.');
-  //   }
-
-  //   const authorizationIntent = intent ?? 'login';
-
-  //   const {
-  //     authorizationUrl,
-  //     state,
-  //     nonce,
-  //     codeVerifier,
-  //     intent: storedIntent,
-  //   } = await this.googleOidcService.createAuthorizationRequest(authorizationIntent as 'login' | 'delete-account',);
-  //   console.log(authorizationUrl);
-
-  //   const maxAge = 5 * 60 * 1000;
-
-  //   this.cookieService.setOAuthCookie(
-  //     res,
-  //     'google_oauth_state',
-  //     state,
-  //     maxAge,
-  //   );
-
-  //   this.cookieService.setOAuthCookie(
-  //     res,
-  //     'google_oauth_nonce',
-  //     nonce,
-  //     maxAge,
-  //   );
-
-  //   this.cookieService.setOAuthCookie(
-  //     res,
-  //     'google_oauth_code_verifier',
-  //     codeVerifier,
-  //     maxAge,
-  //   );
-
-  //   res.cookie('google_oauth_intent', storedIntent, cookieOptions);
-
-  //   return res.redirect(authorizationUrl.href);
-  // }
   @AllowAnonymous()
   @Get('google')
   async googleLogin(
@@ -355,18 +325,6 @@ export class AuthController {
       const profilePicture =
         typeof picture === 'string' ? picture : undefined;
 
-      // // 11. Authenticate the user through Nestfinity.
-      // const {
-      //   accessToken,
-      //   refreshToken,
-      //   accessTokenExpireAt,
-      // } = await this.authService.loginWithGoogle({
-      //   googleId: claims.sub,
-      //   email,
-      //   emailVerified: true,
-      //   picture: profilePicture,
-      // });
-
       // 11. Handle the requested Google authentication intent.
       if (intent === 'delete-account') {
         if (!oauthUserId) {
@@ -479,12 +437,7 @@ export class AuthController {
             'This Google account is not linked to your Nestfinity account.',
           );
         }
-
-        // // 5. Generate a single-use reauthentication proof.
-        // const proof = await this.authService.generateReauthenticationProof(
-        //   oauthUserId,
-        //   'change-email',
-        // );
+        
         // 5. Generate a single-use reauthentication proof.
         const proof = await this.reauthenticationService.generateReauthenticationProof(
           oauthUserId,
@@ -500,8 +453,6 @@ export class AuthController {
         );
 
         // Reauthentication succeeded.
-        // The single-use proof will be issued here in the next step.
-
         redirectUrl = new URL(
           'dashboard/chats?active=settings&google_verified=change-email',
           this.authConfiguration.frontendUrl,
@@ -510,7 +461,6 @@ export class AuthController {
       }
       else if (intent === 'set-password') {
         const maxAge = 5 * 60 * 1000;
-        // console.log("set-password");
 
         // 1. Ensure the OAuth session belongs to an existing user.
         if (!oauthUserId) {
@@ -576,7 +526,6 @@ export class AuthController {
             oauthUserId,
             'set-password',
           );
-        console.log("set-password", proof);
 
         // 8. Store the proof in an HTTP-only cookie.
         this.cookieService.setOAuthCookie(
@@ -622,7 +571,6 @@ export class AuthController {
       }
 
     } catch (error) {
-      // console.log("me");
 
       console.error('Google OAuth callback failed:', error);
       let errorCode = 'google_auth_failed';
@@ -714,27 +662,25 @@ export class AuthController {
         'google_oauth_user_id',
       );
     }
-    return res.redirect(redirectUrl);
     // 14. Redirect only after cookie cleanup is complete.
-    // return res.redirect(`${this.authConfiguration.frontendUrl}/dashboard/chats`);
+    return res.redirect(redirectUrl);
   }
-
-
 
   @AllowAnonymous()
   @Post('forgot-password')
   async forgotPassword(
     @Req() req: Request & { user: { sub: string } },
-    @Body() forgotPsw: ForgotPswDto) {
-    await this.authService.forgotPassword(forgotPsw);
+    @Body() forgotDto: ForgotPswDto) {
+    await this.authService.forgotPassword(forgotDto);
     return { message: 'If your email is registered, you will receive a reset link shortly.', status: true };
   }
   @AllowAnonymous()
   @Post('recover-account')
   async recoverAccount(
     @Req() req: Request & { user: { sub: string } },
-    @Body() recoverAct: RecoverDto) {
-    await this.authService.recoverAccount(recoverAct);
+    @Body() recoverDto: RecoverDto) {
+    await this.authService.recoverAccount(recoverDto);
+    
     return {
       message: "If an account exists, you will receive an email with instructions.",
       status: true,
@@ -745,10 +691,10 @@ export class AuthController {
   @AllowAnonymous()
   @Post('reset-password')
   async resetPassword(
-    @Body() resetPsw: ResetPasswordDto,
+    @Body() resetDto: ResetPasswordDto,
     @Res({ passthrough: true }) res: Response) {
 
-    await this.authService.resetPassword(resetPsw);
+    await this.authService.resetPassword(resetDto);
     this.cookieService.clearCookie(res, 'refreshToken');
     this.cookieService.clearCookie(res, 'accessToken');
     return { message: 'Password reset successful', status: true };
@@ -756,61 +702,41 @@ export class AuthController {
   @AllowAnonymous()
   @Post('recover-account-verify')
   async verifyRecoverAccount
-    (@Body() token: VerifyActDto) {
-    return this.authService.verifyRecoverAccount(token);
+    (@Body() verifyActDto: VerifyActDto) {
+    return this.authService.verifyRecoverAccount(verifyActDto);
   }
 
   @AllowAnonymous()
   @Post('refresh-token')
   async refreshToken(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+
     const oldRefreshToken = this.cookieService.getAuthCookie(req, 'refreshToken');
-    console.log("refresh token", oldRefreshToken);
+
     const { refreshToken, accessToken, accessTokenExpireAt } = await this.authService.refreshToken(oldRefreshToken);
+
     const accessExpirationMs = ms(this.authConfiguration.jwtAccessExpiration);
     const refreshExpirationMs = ms(this.authConfiguration.jwtRefreshExpiration);
+
     this.cookieService.setAuthCookie(res, 'accessToken', accessToken, accessExpirationMs);
     this.cookieService.setAuthCookie(res, 'refreshToken', refreshToken, refreshExpirationMs);
+
     return { message: 'Refresh token generation successful', status: true, accessTokenExpireAt };
   }
-  // @AllowAnonymous()
+  @AllowAnonymous()
   @Post('logout')
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const refreshToken = this.cookieService.getAuthCookie(req, 'refreshToken');
-    console.log("refresh token", refreshToken);
 
-    await this.authService.logout(refreshToken);
-    this.cookieService.clearCookie(res, 'refreshToken');
-    this.cookieService.clearCookie(res, 'accessToken');
+    const refreshToken = this.cookieService.getAuthCookie(req, 'refreshToken');
+
+    try {
+      await this.authService.logout(refreshToken);
+    } finally {
+      this.cookieService.clearCookie(res, 'refreshToken');
+      this.cookieService.clearCookie(res, 'accessToken');
+    }
+
     return { message: 'Logout successful', status: true };
   }
-  // @Get('token-info')
-  // tokenInfo(@Req() req: Request) {
-  //   const accessToken = this.cookieService.getAuthCookie(req, 'accessToken');
-
-  //   if (!accessToken) {
-  //     throw new UnauthorizedException('No access token provided');
-  //   }
-
-  //   try {
-  //     const decoded = this.jwtService.verify(accessToken, {
-  //       secret: this.authConfiguration.jwtAccessSecret,
-  //       audience: this.authConfiguration.jwtAudience,
-  //       issuer: this.authConfiguration.jwtIssuer
-  //     });
-
-  //     if (!decoded?.exp) {
-  //       throw new UnauthorizedException('Invalid token payload');
-  //     }
-
-  //     // Convert expiration time from seconds to milliseconds
-  //     const accessTokenExpireAt = decoded.exp * 1000;
-
-  //     return { accessTokenExpireAt };
-  //   } catch (err) {
-  //     console.error('Token verification failed:', err);
-  //     throw new UnauthorizedException('Access token invalid or expired');
-  //   }
-  // }
 
   @AllowAnonymous()
   @Get('token-info')
@@ -844,23 +770,13 @@ export class AuthController {
       accessTokenExpireAt: decoded.exp * 1000,
     };
   }
-  // @Post('request-email-change')
-  // requestEmailChange(
-  //   @Req() req: Request & { user: { sub: string } },
-  //   @Body() dto: RequestEmailChangeDto,
-  // ) {
-  //   console.log("request-email-change");
 
-  //   const userId = req?.user?.sub
-  //   return this.authService.requestEmailChange(userId, dto);
-  // }
   @Post('request-email-change')
   async requestEmailChange(
     @Req() req: Request & {
       user: { sub: string };
-      // cookies?: Record<string, string>;
     },
-    @Body() dto: RequestEmailChangeDto,
+    @Body() requestEmailChangeDto: RequestEmailChangeDto,
     @Res({ passthrough: true }) res: Response,
   ) {
     const userId = req.user.sub;
@@ -872,7 +788,7 @@ export class AuthController {
 
     const result = await this.authService.requestEmailChange(
       userId,
-      dto,
+      requestEmailChangeDto,
       proof,
     );
 
@@ -882,17 +798,23 @@ export class AuthController {
         'google_reauth_proof',
       );
     }
-    console.log(result);
 
     return result;
   }
   @AllowAnonymous()
   @Post('verify-email-change')
   async verifyEmailChange
-    (@Body() token: VerifyEmailChangeDto) {
-    console.log("verify-email-change");
+    (@Body() token: VerifyEmailChangeDto,
+      @Res({ passthrough: true }) res: Response
+    ) {
 
-    return this.authService.verifyEmailChange(token);
+    this.cookieService.clearCookie(res, 'refreshToken');
+    this.cookieService.clearCookie(res, 'accessToken');
+    //  this.authService.verifyEmailChange(token);
+    const emailChangeResponse = await this.authService.verifyEmailChange(token);
+    console.log(emailChangeResponse);
+    return emailChangeResponse
+
   }
 
 }

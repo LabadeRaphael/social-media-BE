@@ -18,7 +18,7 @@ async function bootstrap() {
   );
   console.log(process.env.PORT);
    app.enableCors({
-    origin: "http://localhost:3000", // ✅ your Next.js frontend
+    origin: "http://localhost:3000", 
     credentials: true,              // ✅ allow cookies
   });
   await app.listen(process.env.PORT ?? 3000);

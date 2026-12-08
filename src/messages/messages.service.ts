@@ -67,7 +67,6 @@ export class MessageService {
   async sendMessage(dto: MessageDto, senderId: string) {
     // create message with flexible type
 
-
     const message = await this.prisma.message.create({
 
       data: {
@@ -94,7 +93,6 @@ export class MessageService {
         fileType: true,
         createdAt: true,
         isRead: true,
-        // senderId: true,
         sender: {
           select: {
             id: true,
@@ -129,7 +127,7 @@ export class MessageService {
     return message;
   }
 
-  // 4️⃣ Add function to mark all messages as read for the receiver
+  // function to mark all messages as read for the receiver
   async markMessagesAsRead(conversationId: string, receiverId: string) {
     // mark all unread messages in that conversation as read
     const result = await this.prisma.message.updateMany({
@@ -146,32 +144,10 @@ export class MessageService {
       where: { conversationId, userId: receiverId },
       data: { unreadCount: 0 },
     });
-    console.log("work");
 
     return { updatedCount: result.count };
   }
 
-  // async saveAudio(conversationId: string, uploadResult: any, userId: string,) {
-  //   console.log("uploadResult", uploadResult); // 🔍 debug
-
-  // if (!uploadResult?.secure_url) {
-  //   throw new Error("Audio upload failed, no URL returned");
-  // }
-  //   const message = await this.prisma.message.create({
-  //     data: {
-  //       senderId: userId,
-  //       conversationId: conversationId,
-  //       type: 'VOICE',
-  //       mediaUrl: uploadResult.secure_url,
-  //     }
-  //   });
-  //   console.log(message);
-
-  //   await this.prisma.conversation.update({
-  //     where: { id: conversationId },
-  //     data: { lastMessageId: message.id },
-  //   });
-  // }
   async isConversationParticipant(
     conversationId: string,
     userId: string,

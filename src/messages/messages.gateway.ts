@@ -1,65 +1,3 @@
-// // src/messages/message.gateway.ts
-// import {
-//   WebSocketGateway,
-//   WebSocketServer,
-//   SubscribeMessage,
-//   OnGatewayConnection,
-//   OnGatewayDisconnect,
-//   MessageBody,
-//   ConnectedSocket,
-// } from '@nestjs/websockets';
-// import { Server, Socket } from 'socket.io';
-// import { MessageService } from './messages.service';
-
-// @WebSocketGateway({
-//   cors: {
-//     origin: '*', // later change to your frontend URL for security
-//   },
-// })
-// export class MessageGateway implements OnGatewayConnection, OnGatewayDisconnect {
-//   @WebSocketServer()
-//   server: Server;
-
-//   constructor(private readonly messageService: MessageService) {}
-
-//   // When a client connects
-//   handleConnection(socket: Socket) {
-//     console.log('Client connected:', socket.id);
-//   }
-
-//   // When a client disconnects
-//   handleDisconnect(socket: Socket) {
-//     console.log('Client disconnected:', socket.id);
-//   }
-
-//   // 👇 Listen for "send_message" event from client
-//   @SubscribeMessage('send_message')
-//   async handleMessage(
-//     @MessageBody() data: { text: string; conversationId: string; senderId: string },
-//     @ConnectedSocket() socket: Socket,
-//   ) {
-//     // Save message in database
-//     const message = await this.messageService.sendMessage(
-//       { text: data.text, conversationId: data.conversationId, type: 'TEXT' },
-//       data.senderId,
-//     );
-
-//     // Broadcast the message to everyone in that conversation room
-//     this.server.to(data.conversationId).emit('receive_message', message);
-//   }
-
-//   // 👇 Join a conversation room
-//   @SubscribeMessage('join_conversation')
-//   handleJoinConversation(
-//     @MessageBody() conversationId: string,
-//     @ConnectedSocket() socket: Socket,
-//   ) {
-//     socket.join(conversationId);
-//     console.log(`Socket ${socket.id} joined conversation ${conversationId}`);
-//   }
-// }
-
-// src/messages/message.gateway.ts
 import {
     WebSocketGateway,
     WebSocketServer,
@@ -72,7 +10,7 @@ import {
 import { Server, Socket } from 'socket.io';
 import { MessageService } from './messages.service';
 import { JwtService } from '@nestjs/jwt';
-import * as cookie from 'cookie'; // ✅ new import
+import * as cookie from 'cookie';
 import { NotFoundException } from '@nestjs/common';
 @WebSocketGateway({
     cors: {
@@ -169,9 +107,6 @@ export class MessageGateway implements OnGatewayConnection, OnGatewayDisconnect 
             // ✅ Emit same consistent list again to everyone
             this.server.emit('online_users', Array.from(this.onlineUsers.keys()));
 
-            // console.log("array", Array.from(this.onlineUsers.keys()));
-            // this.server.emit('user_offline', Array.from(this.onlineUsers.keys()));
-            // console.log(`👋 User ${userId} disconnected`);
         }
     }
     @SubscribeMessage('heartbeat')
@@ -182,99 +117,6 @@ export class MessageGateway implements OnGatewayConnection, OnGatewayDisconnect 
         }
     }
 
-
-    /**
-     * Handle sending messages
-     */
-    // @SubscribeMessage('send_message')
-    // async handleMessage(
-    //     @MessageBody() data: {
-    //         text: string; receiverId: string, conversationId: string, type?: 'TEXT' | 'VOICE' | 'DOCUMENT'; mediaUrl?: string | null, duration?: number | null, fileName?: string | null;
-    //         fileSize?: number | null;
-    //         fileType?: string | null;
-    //     },
-    //     @ConnectedSocket() socket: Socket,
-    // ) {
-    //     const senderId = (socket as any).userId;
-    //     if (!senderId) return socket.emit('error', 'Unauthorized');
-    //     console.log("sendMessageData", data);
-    //     let message;
-    //     const result = await this.messageService.canSendMessage(
-    //         data.conversationId,
-    //         senderId
-    //     );
-    //     console.log(!result.allowed);
-
-    //     if (!result.allowed) {
-    //         // console.log("djjdjd");
-    //         console.log(result.reason);
-    //         return socket.emit('message_blocked', result.reason);
-    //         // return result
-    //         // return socket.emit('message_blocked', result.reason);
-    //     }
-    //     // const receiver = await this.userM.findById(receiverId);
-    //     // if (receiver.blockedUsers.includes(senderId)) {
-    //     //     throw new ForbiddenException("You cannot message this user");
-    //     // }
-
-    //     // const sender = await this.userModel.findById(senderId);
-
-    //     // if (sender.blockedUsers.includes(receiverId)) {
-    //     //     throw new ForbiddenException("You blocked this user");
-    //     // }
-    //     else if (data.type === 'TEXT') {
-    //         console.log("Mr text");
-
-    //         message = await this.messageService.sendMessage({
-    //             text: data.text,
-    //             type: 'TEXT',
-    //             conversationId: data.conversationId
-    //         }, senderId);
-    //     } else if (data.type === 'VOICE') {
-    //         console.log("Mr voice");
-    //         message = {
-    //             text: null,
-    //             type: 'VOICE',
-    //             mediaUrl: data.mediaUrl,
-    //             duration: data.duration,
-
-    //             conversationId: data.conversationId,
-    //             senderId,
-    //         };
-
-    //     }
-    //     // DOCUMENT
-    //     else if (data.type === 'DOCUMENT') {
-    //         message = {
-    //             type: 'DOCUMENT',
-    //             mediaUrl: data.mediaUrl,
-    //             fileName: data.fileName,
-    //             fileSize: data.fileSize,
-    //             fileType: data.fileType,
-    //             conversationId: data.conversationId,
-    //             senderId,
-    //         };
-    //     }
-    //     const receiverSocketId = this.onlineUsers.get(data.receiverId);
-    //     console.log("receiverId", receiverSocketId);
-
-    //     const senderSocketId = socket.id;
-    //     console.log("socket", senderSocketId);
-    //     // if (condition) {
-
-    //     // }
-    //     if (receiverSocketId) {
-    //         console.log("sender", senderId);
-    //         this.server.to(senderSocketId).emit('receive_message', message);
-    //         this.server.to(receiverSocketId).emit('receive_message', message);
-    //         console.log(`📨 Sent message directly to receiver ${data.receiverId}`);
-    //     } else {
-    //         this.server.to(senderSocketId).emit('receive_message', message);
-    //         console.log(`⚠️ Receiver ${data.receiverId} is offline. Message saved only.`);
-    //     }
-
-
-    // }
     @SubscribeMessage('send_message')
     async handleMessage(
         @MessageBody()
@@ -364,20 +206,7 @@ export class MessageGateway implements OnGatewayConnection, OnGatewayDisconnect 
             );
         }
     }
-    // @SubscribeMessage('mark_as_read')
-    // async handleMarkAsRead(
-    //     @MessageBody() conversationId: string,
-    //     @ConnectedSocket() socket: Socket,
-    // ) {
-    //     const userId = (socket as any).userId;
-    //     if (!userId) return;
 
-    //     // Mark messages as read in DB
-    //     await this.messageService.markMessagesAsRead(conversationId, userId);
-
-    //     // Broadcast to everyone in the conversation
-    //     this.server.to(conversationId).emit('messages_read', { conversationId, userId });
-    // }
     @SubscribeMessage('mark_as_read')
     async handleMarkAsRead(
         @MessageBody() conversationId: string,
@@ -424,19 +253,7 @@ export class MessageGateway implements OnGatewayConnection, OnGatewayDisconnect 
             userId,
         });
     }
-    // typing indicator events
-    // @SubscribeMessage("typing")
-    // handleTyping(
-    //     @MessageBody() data: { conversationId: string; senderId: string },
-    //     @ConnectedSocket() socket: Socket
-    // ) {
-
-    //     // broadcast to others in the same conversation
-    //     socket.to(data.conversationId).emit("user_typing", {
-    //         conversationId: data.conversationId,
-    //         senderId: data.senderId,
-    //     });
-    // }
+    
     @SubscribeMessage('typing')
     async handleTyping(
         @MessageBody() data: { conversationId: string },
@@ -477,16 +294,6 @@ export class MessageGateway implements OnGatewayConnection, OnGatewayDisconnect 
         });
     }
 
-    // @SubscribeMessage("stop_typing")
-    // handleStopTyping(
-    //     @MessageBody() data: { conversationId: string; senderId: string },
-    //     @ConnectedSocket() socket: Socket
-    // ) {
-    //     socket.to(data.conversationId).emit("user_stop_typing", {
-    //         conversationId: data.conversationId,
-    //         senderId: data.senderId,
-    //     });
-    // }
     @SubscribeMessage('stop_typing')
     async handleStopTyping(
         @MessageBody() data: { conversationId: string },
@@ -527,19 +334,4 @@ export class MessageGateway implements OnGatewayConnection, OnGatewayDisconnect 
         });
     }
 
-
-    // @SubscribeMessage('join_conversation')
-    // handleJoinConversation(
-    //     @MessageBody() conversationId: string,
-    //     @ConnectedSocket() socket: Socket,
-    // ) {
-    //     const userId = (socket as any).userId;
-    //     if (!userId) return socket.emit('error', 'Unauthorized');
-
-    //     // ✅ optionally check if user is a participant before joining (later step)
-    //     console.log("the conv", conversationId);
-    //     socket.join(conversationId);
-
-    //     console.log(`🔹 User ${userId} joined conversation ${conversationId}`);
-    // }
 }

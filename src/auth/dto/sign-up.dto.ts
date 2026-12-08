@@ -1,6 +1,6 @@
 import { IsEmail, IsString, IsNotEmpty, MinLength, Matches, MaxLength } from 'class-validator';
 import { Transform } from 'class-transformer';
-export class RegisterDto {
+export class SignUpDto {
   @IsNotEmpty({ message: 'Email is required' })
   @IsString({ message: 'Email must be a string value.' })
   @Transform(({ value }) => String(value).trim().toLowerCase())
