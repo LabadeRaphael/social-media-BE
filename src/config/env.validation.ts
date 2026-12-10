@@ -14,7 +14,7 @@ export const envValidator = Joi.object({
   JWT_RECOVER_ACT_SECRET: Joi.string().min(32).required(),
   JWT_CHANGE_EMAIL_SECRET: Joi.string().min(32).required(),
   JWT_VERIFY_EMAIL_SECRET: Joi.string().min(32).required(),
-  JWT_ACCESS_EXPIRATION: Joi.string().default('2m'),
+  JWT_ACCESS_EXPIRATION: Joi.string().default('1h'),
   JWT_REFRESH_EXPIRATION: Joi.string().default('7d'),
   JWT_RESETPSW_EXPIRATION: Joi.string().default('15m'),
   JWT_RECOVER_ACT_EXPIRATION: Joi.string().default('15m'),
