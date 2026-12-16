@@ -1,4 +1,4 @@
-import { CanActivate, ExecutionContext } from '@nestjs/common';
+import { CanActivate, ExecutionContext, UnauthorizedException } from '@nestjs/common';
 import { Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
@@ -21,7 +21,7 @@ export class AuthorizeGuard implements CanActivate {
     const token = request.cookies?.accessToken
 
     if (!token) {
-      return false;
+      throw new UnauthorizedException('Authentication required.');
     }
 
     try {
@@ -29,8 +29,8 @@ export class AuthorizeGuard implements CanActivate {
       request.user = payload;
       return true;
     } catch (error) {
-      console.error(error.message)
-      return false;
+      console.error(error)
+      throw new UnauthorizedException('Invalid or expired access token.');
     }
 
 
