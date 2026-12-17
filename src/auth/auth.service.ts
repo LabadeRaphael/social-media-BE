@@ -57,7 +57,7 @@ export class AuthService {
     private readonly authHelper: AuthHelper,
     private readonly reauthenticationService: ReauthenticationService,
   ) { }
-  
+
   private async signToken<T>(userId: string, expiresIn: string, secret: string, payload?: T,) {
     return this.jwtService.signAsync({
       sub: userId,
@@ -69,7 +69,7 @@ export class AuthService {
       issuer: this.authConfiguration.jwtIssuer
     })
   }
-  
+
   private async generateLoginTokens(user: User) {
     // 1. Create a unique ID for this login session.
     const sessionId = randomUUID();
@@ -131,7 +131,7 @@ export class AuthService {
 
     return resetPswToken;
   }
-  
+
   private generateSecureToken(type: TokenPurpose) {
     const token = randomBytes(32).toString('hex');
 
@@ -145,7 +145,7 @@ export class AuthService {
       type
     };
   }
-  
+
   private getExpiryDate(expiresIn: string): Date {
     const duration = ms(expiresIn as ms.StringValue);
 
@@ -402,7 +402,7 @@ export class AuthService {
     const expiresAt = this.getExpiryDate(expiresIn);
     const hashedToken = await bcrypt.hash(recoverToken, 10);
     await this.usersService.saveRecoverActToken(user.id, hashedToken, expiresAt)
-    
+
     // Different emails based on context
     if (emailType === 'recover') {
       await sendRecoverAccountEmail(user.email, recoverToken);
@@ -411,7 +411,7 @@ export class AuthService {
       await sendWarningRecoverAccount(user.email, recoverToken);
     }
   }
-  
+
   async recoverAccount(recoverDto: RecoverDto) {
     const { email } = recoverDto;
 
@@ -442,7 +442,7 @@ export class AuthService {
 
     return genericResponse;
   }
- 
+
   async verifyRecoverAccount(verifyActDto: VerifyActDto) {
     const { token } = verifyActDto;
 
@@ -501,12 +501,29 @@ export class AuthService {
   async userHasPassword(userId: string): Promise<boolean> {
     return this.usersService.hasPassword(userId);
   }
+  
+  async requestGoogleAccountLink( userId: string, password: string) {
+  await this.authHelper.verifyPasswordOrThrow(
+    userId,
+    password,
+  );
+
+  return this.reauthenticationService
+    .generateReauthenticationProof(userId, 'link-google');
+}
+  async linkGoogleAccount(userId: string, googleId: string, proof: string) {
+    return this.usersService.linkGoogleAccount(
+      userId,
+      googleId,
+      proof,
+    );
+  }
   async softDeleteUserWithGoogle(userId: string, googleId: string) {
     return this.usersService.softDeleteUserWithGoogle(userId, googleId);
   }
 
   async verifyEmail(verifyEmailDto: VerifyEmailDto) {
-    
+
     // 1. Hash the token received from the frontend.
     const tokenHash = createHash('sha256')
       .update(verifyEmailDto.token)

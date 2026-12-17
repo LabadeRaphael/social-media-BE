@@ -19,7 +19,7 @@ export class UsersService {
   ) { }
 
   async signup(signUpDto: SignUpDto, hashedPassword: string) {
-    const { email , userName } = signUpDto
+    const { email, userName } = signUpDto
     return this.prisma.user.create({
       data: {
         email: email,
@@ -313,6 +313,82 @@ export class UsersService {
       return true;
     });
   }
+
+  // async linkGoogleAccount(
+  //   userId: string,
+  //   googleId: string,
+  //   proof: string,
+  // ) {
+  //   return this.prisma.$transaction(async (tx) => {
+  //     // 1. Confirm the Nestfinity account exists and is active.
+  //     const user = await tx.user.findFirst({
+  //       where: {
+  //         id: userId,
+  //         isDeleted: false,
+  //       },
+  //       select: {
+  //         id: true,
+  //       },
+  //     });
+
+  //     if (!user) {
+  //       throw new NotFoundException('User account not found.');
+  //     }
+
+  //     // 2. Ensure this Nestfinity account has no Google account linked.
+  //     const existingUserGoogleAccount = await tx.oAuthAccount.findFirst({
+  //       where: {
+  //         userId,
+  //         provider: 'google',
+  //       },
+  //       select: {
+  //         id: true,
+  //       },
+  //     });
+
+  //     if (existingUserGoogleAccount) {
+  //       throw new ConflictException(
+  //         'A Google account is already linked to your Nestfinity account.',
+  //       );
+  //     }
+
+  //     // 3. Ensure this Google identity isn't linked to another account.
+  //     const existingGoogleAccount = await tx.oAuthAccount.findUnique({
+  //       where: {
+  //         provider_providerAccountId: {
+  //           provider: 'google',
+  //           providerAccountId: googleId,
+  //         },
+  //       },
+  //       select: {
+  //         userId: true,
+  //       },
+  //     });
+
+  //     if (existingGoogleAccount) {
+  //       throw new ConflictException(
+  //         'This Google account is already linked to a Nestfinity account.',
+  //       );
+  //     }
+
+  //     // 4. Verify and consume the one-time proof within this transaction.
+  //     await this.reauthenticationService.verifyReauthenticationProof(
+  //       userId,
+  //       'link-google',
+  //       proof,
+  //       tx,
+  //     );
+
+  //     // 5. Create the Google account association.
+  //     return tx.oAuthAccount.create({
+  //       data: {
+  //         provider: 'google',
+  //         providerAccountId: googleId,
+  //         userId,
+  //       },
+  //     });
+  //   });
+  // }
 
   async isGoogleAccountLinked(userId: string, googleId: string) {
     const account = await this.prisma.oAuthAccount.findFirst({
@@ -984,15 +1060,24 @@ export class UsersService {
         avatarUrl: true,
         password: true,
         blockedUsers: { select: { id: true } },
+        oauthAccounts: {
+          where: {
+            provider: "google",
+          },
+          select: {
+            id: true,
+          },
+        },
       },
     });
 
     if (!user) return null;
 
-    const { password, ...userProfile } = user;
+    const { password, oauthAccounts, ...userProfile } = user;
 
     return {
       ...userProfile,
+      isGoogleLinked: oauthAccounts.length > 0,
       hasPassword: Boolean(password),
     };
   }
@@ -1213,6 +1298,82 @@ export class UsersService {
       });
     });
   }
+
+
+  async linkGoogleAccount(
+    userId: string,
+    googleId: string,
+    proof: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      // 1. Confirm the Nestfinity account exists and is active.
+      const user = await tx.user.findUnique({
+        where: { id: userId },
+        select: {
+          id: true,
+          isDeleted: true,
+        },
+      });
+
+      if (!user || user.isDeleted) {
+        throw new ForbiddenException(
+          'This account is unavailable.',
+        );
+      }
+
+      // 2. Ensure this user doesn't already have Google linked.
+      const existingUserGoogleAccount =
+        await tx.oAuthAccount.findFirst({
+          where: {
+            userId,
+            provider: 'google',
+          },
+          select: { id: true },
+        });
+
+      if (existingUserGoogleAccount) {
+        throw new ConflictException(
+          'A Google account is already connected to your Nestfinity account.',
+        );
+      }
+
+      // 3. Ensure this Google identity isn't linked elsewhere.
+      const existingGoogleAccount =
+        await tx.oAuthAccount.findUnique({
+          where: {
+            provider_providerAccountId: {
+              provider: 'google',
+              providerAccountId: googleId,
+            },
+          },
+          select: { id: true },
+        });
+
+      if (existingGoogleAccount) {
+        throw new ConflictException(
+          'This Google account is already connected to a Nestfinity account.',
+        );
+      }
+
+      // 4. Consume the one-time linking proof.
+      await this.reauthenticationService.verifyReauthenticationProof(
+        userId,
+        'link-google',
+        proof,
+        tx,
+      );
+
+      // 5. Create the Google account association.
+      return tx.oAuthAccount.create({
+        data: {
+          provider: 'google',
+          providerAccountId: googleId,
+          userId,
+        },
+      });
+    });
+  }
+
 
   async softDeleteUserWithGoogle(userId: string, googleId: string) {
     const now = new Date();

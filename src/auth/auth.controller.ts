@@ -41,6 +41,7 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { VerifyActDto } from './dto/verify-account.dto';
 import { VerifyEmailChangeDto } from './dto/verify-email-change.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
+import { RequestGoogleLinkDto } from './dto/request-link-google.dto';
 @Controller('auth')
 export class AuthController {
   constructor(
@@ -268,6 +269,7 @@ export class AuthController {
       'delete-account',
       'change-email',
       'set-password',
+      'link-google',
     ] as const satisfies readonly GoogleAuthIntent[];
 
     const authorizationIntent: GoogleAuthIntent =
@@ -307,6 +309,30 @@ export class AuthController {
     }
 
     return res.redirect(authorizationUrl.href);
+  }
+
+  @Post('google/link/request')
+  async requestGoogleAccountLink(
+    @Req() req: Request & { user: { sub: string } },
+    @Body() dto: RequestGoogleLinkDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const proof = await this.authService.requestGoogleAccountLink(
+      req.user.sub,
+      dto.password,
+    );
+
+    this.cookieService.setOAuthCookie(
+      res,
+      'google_link_proof',
+      proof,
+      5 * 60 * 1000,
+    );
+
+    return {
+      status: true,
+      message: 'Password verified. Continue with Google.',
+    };
   }
 
   // @AllowAnonymous()
@@ -931,7 +957,7 @@ export class AuthController {
     ) {
 
     const emailChangeResponse = await this.authService.verifyEmailChange(token);
-    
+
     this.cookieService.clearCookie(res, 'refreshToken');
     this.cookieService.clearCookie(res, 'accessToken');
     console.log(emailChangeResponse);

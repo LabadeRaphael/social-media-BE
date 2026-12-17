@@ -182,7 +182,38 @@ export class GoogleAuthService {
             accessToken,
         );
 
-        // 6. Confirm Google account is linked to the user.
+        // 6. Link a new Google identity to the existing Nestfinity account.
+        if (currentIntent === 'link-google') {
+            const linkProof = this.cookieService.getAuthCookie(
+                request,
+                'google_link_proof',
+            );
+
+            if (!linkProof) {
+                throw new UnauthorizedException({
+                    code: 'GOOGLE_LINK_PROOF_MISSING',
+                    message: 'Google account linking verification has expired. Please try again.',
+                });
+            }
+
+            await this.authService.linkGoogleAccount(
+                verifiedUserId,
+                identity.googleId,
+                linkProof,
+            );
+
+            this.cookieService.clearOAuthCookie(
+                req.res as Response,
+                'google_link_proof',
+            );
+
+            return this.createRedirect('dashboard/chats', {
+                active: 'settings',
+                google_linked: 'success',
+            });
+        }
+
+        // Confirm Google account is linked to the user.
         const isLinked = await this.authService.isGoogleAccountLinked(
             verifiedUserId,
             identity.googleId,
