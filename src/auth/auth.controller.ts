@@ -188,7 +188,22 @@ export class AuthController {
 
       return res.redirect(authorizationUrl.href);
     } catch (error) {
-      console.error('Google login initialization failed:', error);
+      // console.error('Google login initialization failed:', error);
+
+      // const errorCode =
+      //   error instanceof ServiceUnavailableException
+      //     ? 'google_auth_network_error'
+      //     : 'google_auth_failed';
+
+      // const errorUrl = new URL(
+      //   'auth/login',
+      //   this.authConfiguration.frontendUrl,
+      // );
+
+      // errorUrl.searchParams.set('error', errorCode);
+
+      // return res.redirect(errorUrl.toString());
+      console.error('Google reauthentication initialization failed:', error);
 
       const errorCode =
         error instanceof ServiceUnavailableException
@@ -196,10 +211,11 @@ export class AuthController {
           : 'google_auth_failed';
 
       const errorUrl = new URL(
-        'auth/login',
+        'dashboard/chats',
         this.authConfiguration.frontendUrl,
       );
 
+      errorUrl.searchParams.set('active', 'settings');
       errorUrl.searchParams.set('error', errorCode);
 
       return res.redirect(errorUrl.toString());

@@ -100,6 +100,7 @@ export class GoogleAuthService {
             'change-email',
             'delete-account',
             'set-password',
+            'link-google',
         ];
 
         const currentIntent = intent ?? 'login';
@@ -189,6 +190,7 @@ export class GoogleAuthService {
                 'google_link_proof',
             );
 
+
             if (!linkProof) {
                 throw new UnauthorizedException({
                     code: 'GOOGLE_LINK_PROOF_MISSING',
@@ -218,6 +220,7 @@ export class GoogleAuthService {
             verifiedUserId,
             identity.googleId,
         );
+        console.log("reaching this endpoint", isLinked);
 
         if (!isLinked) {
             throw new ForbiddenException({
@@ -300,7 +303,14 @@ export class GoogleAuthService {
             this.getErrorCode(error) === 'GOOGLE_NETWORK_ERROR'
         ) {
             errorCode = 'google_auth_network_error';
-        } else if (error instanceof UnauthorizedException) {
+        }
+        else if (
+            error instanceof UnauthorizedException &&
+            this.getErrorCode(error) === 'GOOGLE_LINK_PROOF_MISSING'
+        ) {
+            errorCode = 'google_link_verification_failed';
+        }
+        else if (error instanceof UnauthorizedException) {
             errorCode = 'google_session_invalid';
         } else if (error instanceof ConflictException) {
             errorCode = 'google_account_exists';
