@@ -5,7 +5,6 @@ import {
   Body,
   Put,
   Delete,
-  UnauthorizedException,
   Res,
   ForbiddenException,
 } from '@nestjs/common';
@@ -38,7 +37,7 @@ export class UsersController {
   }
 
   @Get('profile')
-  async getCurrentUser(@Req() req: Request & { user?: { sub: string } }) {
+  async getCurrentUser(@Req() req: Request & { user: { sub: string } }) {
     const currentUserId = req.user?.sub;
     return this.userService.getUserProfile(currentUserId);
   }

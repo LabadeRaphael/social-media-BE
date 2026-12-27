@@ -85,13 +85,11 @@ export class UsersService {
           message: 'This account has been deleted. Please recover your account first.',
         });
       }
-      //avoid emailverify for existing user
+
       if (!user.emailVerifiedAt) {
-        return this.prisma.user.update({
-          where: { id: user.id },
-          data: {
-            emailVerifiedAt: new Date(),
-          },
+        throw new ForbiddenException({
+          code: 'GOOGLE_EMAIL_UNVERIFIED',
+          message: 'Please verify your email before signing in.',
         });
       }
 
@@ -283,9 +281,7 @@ export class UsersService {
       });
 
       if (updatedUser.count !== 1) {
-        throw new ForbiddenException(
-          'This account is deleted. Please recover your account first.',
-        );
+        throw new Error('PASSWORD_RESET_ACCOUNT_INACTIVE');
       }
 
       // 3. Invalidate any other unused reset tokens.
@@ -313,82 +309,6 @@ export class UsersService {
       return true;
     });
   }
-
-  // async linkGoogleAccount(
-  //   userId: string,
-  //   googleId: string,
-  //   proof: string,
-  // ) {
-  //   return this.prisma.$transaction(async (tx) => {
-  //     // 1. Confirm the Nestfinity account exists and is active.
-  //     const user = await tx.user.findFirst({
-  //       where: {
-  //         id: userId,
-  //         isDeleted: false,
-  //       },
-  //       select: {
-  //         id: true,
-  //       },
-  //     });
-
-  //     if (!user) {
-  //       throw new NotFoundException('User account not found.');
-  //     }
-
-  //     // 2. Ensure this Nestfinity account has no Google account linked.
-  //     const existingUserGoogleAccount = await tx.oAuthAccount.findFirst({
-  //       where: {
-  //         userId,
-  //         provider: 'google',
-  //       },
-  //       select: {
-  //         id: true,
-  //       },
-  //     });
-
-  //     if (existingUserGoogleAccount) {
-  //       throw new ConflictException(
-  //         'A Google account is already linked to your Nestfinity account.',
-  //       );
-  //     }
-
-  //     // 3. Ensure this Google identity isn't linked to another account.
-  //     const existingGoogleAccount = await tx.oAuthAccount.findUnique({
-  //       where: {
-  //         provider_providerAccountId: {
-  //           provider: 'google',
-  //           providerAccountId: googleId,
-  //         },
-  //       },
-  //       select: {
-  //         userId: true,
-  //       },
-  //     });
-
-  //     if (existingGoogleAccount) {
-  //       throw new ConflictException(
-  //         'This Google account is already linked to a Nestfinity account.',
-  //       );
-  //     }
-
-  //     // 4. Verify and consume the one-time proof within this transaction.
-  //     await this.reauthenticationService.verifyReauthenticationProof(
-  //       userId,
-  //       'link-google',
-  //       proof,
-  //       tx,
-  //     );
-
-  //     // 5. Create the Google account association.
-  //     return tx.oAuthAccount.create({
-  //       data: {
-  //         provider: 'google',
-  //         providerAccountId: googleId,
-  //         userId,
-  //       },
-  //     });
-  //   });
-  // }
 
   async isGoogleAccountLinked(userId: string, googleId: string) {
     const account = await this.prisma.oAuthAccount.findFirst({
@@ -439,13 +359,10 @@ export class UsersService {
     });
   }
 
-
   async restoreAccountWithToken(userId: string, token: string) {
     const now = new Date();
     const recoveryPeriod = 30 * 24 * 60 * 60 * 1000;
-
     return this.prisma.$transaction(async (tx) => {
-      // 1. Find the account.
       const user = await tx.user.findUnique({
         where: { id: userId },
         select: {
@@ -455,70 +372,46 @@ export class UsersService {
         },
       });
 
-      if (!user) {
-        throw new NotFoundException("Account not found.");
+      if (!user || !user.isDeleted || !user.deletedAt) {
+        return false;
       }
 
-      // 2. Ensure the account is awaiting recovery.
-      if (!user.isDeleted || !user.deletedAt) {
-        throw new BadRequestException(
-          "This account is not awaiting recovery.",
-        );
-      }
-
-      // 3. Enforce the 30-day recovery period.
       const recoveryDeadline =
         user.deletedAt.getTime() + recoveryPeriod;
 
       if (recoveryDeadline <= now.getTime()) {
-        throw new GoneException(
-          "Account recovery period has expired.",
-        );
+        return false;
       }
 
-      // 4. Find the latest unused recovery token.
       const tokenRecord = await tx.recoverAccountToken.findFirst({
         where: {
           userId,
           used: false,
         },
         orderBy: {
-          createdAt: "desc",
+          createdAt: 'desc',
         },
       });
 
-      if (!tokenRecord) {
-        throw new BadRequestException(
-          "Recovery link is invalid or already used.",
-        );
+      if (!tokenRecord || tokenRecord.expiresAt <= now) {
+        return false;
       }
 
-      // 5. Check database token expiry.
-      if (tokenRecord.expiresAt <= now) {
-        throw new GoneException(
-          "Recovery link has expired. Please request a new one.",
-        );
-      }
-
-      // 6. Verify the supplied token against its stored hash.
       const isValidToken = await bcrypt.compare(
         token,
         tokenRecord.hashedToken,
       );
 
       if (!isValidToken) {
-        throw new ForbiddenException("Invalid recovery token.");
+        return false;
       }
 
-      // 7. Atomically consume the recovery token.
       const consumedToken = await tx.recoverAccountToken.updateMany({
         where: {
           id: tokenRecord.id,
           userId,
           used: false,
-          expiresAt: {
-            gt: now,
-          },
+          expiresAt: { gt: now },
         },
         data: {
           used: true,
@@ -526,12 +419,9 @@ export class UsersService {
       });
 
       if (consumedToken.count !== 1) {
-        throw new BadRequestException(
-          "Recovery link already used or expired.",
-        );
+        return false;
       }
 
-      // 8. Restore the account.
       const restoredUser = await tx.user.updateMany({
         where: {
           id: userId,
@@ -546,12 +436,9 @@ export class UsersService {
       });
 
       if (restoredUser.count !== 1) {
-        throw new ConflictException(
-          "Account could not be restored. Please try again.",
-        );
+        throw new Error('ACCOUNT_RESTORE_CONFLICT');
       }
 
-      // 9. Revoke existing session.
       await tx.session.updateMany({
         where: {
           userId,
@@ -562,7 +449,6 @@ export class UsersService {
         },
       });
 
-      // 10. Delete the consumed recovery token.
       await tx.recoverAccountToken.deleteMany({
         where: {
           id: tokenRecord.id,
@@ -572,6 +458,7 @@ export class UsersService {
 
       return true;
     });
+
   }
 
   async createPendingEmailChange(
@@ -634,185 +521,163 @@ export class UsersService {
   async confirmEmailChangeToken(tokenHash: string) {
     const now = new Date();
 
-    try {
-      return await this.prisma.$transaction(
-        async (tx) => {
-          const token = await tx.emailChangeToken.findUnique({
-            where: { hashedToken: tokenHash },
-            include: {
-              pendingEmailChange: {
-                include: {
-                  user: true,
-                },
+    return await this.prisma.$transaction(
+      async (tx) => {
+        const token = await tx.emailChangeToken.findUnique({
+          where: { hashedToken: tokenHash },
+          include: {
+            pendingEmailChange: {
+              include: {
+                user: true,
               },
             },
-          });
+          },
+        });
 
-          if (!token || token.usedAt) {
-            throw new BadRequestException('Invalid or already used token');
-          }
+        if (!token || token.usedAt) {
+          throw new BadRequestException('Invalid or already used token');
+        }
 
-          if (
-            token.expiresAt <= now ||
-            token.pendingEmailChange.expiresAt <= now
-          ) {
-            throw new GoneException('Email change request has expired');
-          }
+        if (
+          token.expiresAt <= now ||
+          token.pendingEmailChange.expiresAt <= now
+        ) {
+          throw new GoneException('Email change request has expired');
+        }
 
-          const pending = token.pendingEmailChange;
-          console.log("pending", pending);
+        const pending = token.pendingEmailChange;
 
-          const user = pending.user;
+        const user = pending.user;
 
-          if (user.isDeleted || user.email !== pending.oldEmail) {
-            throw new BadRequestException('This email change request is no longer valid');
-          }
+        if (user.isDeleted || user.email !== pending.oldEmail) {
+          throw new BadRequestException('This email change request is no longer valid');
+        }
 
-          // Claim the token so it cannot be used twice.
-          const claimedToken = await tx.emailChangeToken.updateMany({
+        // Claim the token so it cannot be used twice.
+        const claimedToken = await tx.emailChangeToken.updateMany({
+          where: {
+            id: token.id,
+            usedAt: null,
+            expiresAt: { gt: now },
+          },
+          data: {
+            usedAt: now,
+          },
+        });
+
+        if (claimedToken.count !== 1) {
+          throw new BadRequestException('Invalid or already used token');
+        }
+
+        // Record the confirmation based on the token's purpose.
+        if (
+          token.purpose ===
+          EmailChangeTokenPurpose.OLD_EMAIL_CONFIRMATION
+        ) {
+          const confirmation = await tx.pendingEmailChange.updateMany({
             where: {
-              id: token.id,
-              usedAt: null,
+              id: pending.id,
+              oldEmailConfirmedAt: null,
               expiresAt: { gt: now },
             },
             data: {
-              usedAt: now,
+              oldEmailConfirmedAt: now,
             },
           });
-
-          if (claimedToken.count !== 1) {
-            throw new BadRequestException('Invalid or already used token');
-          }
-
-          // Record the confirmation based on the token's purpose.
-          if (
-            token.purpose ===
-            EmailChangeTokenPurpose.OLD_EMAIL_CONFIRMATION
-          ) {
-            const confirmation = await tx.pendingEmailChange.updateMany({
-              where: {
-                id: pending.id,
-                oldEmailConfirmedAt: null,
-                expiresAt: { gt: now },
-              },
-              data: {
-                oldEmailConfirmedAt: now,
-              },
-            });
-            if (confirmation.count !== 1) {
-              throw new BadRequestException(
-                'Old email confirmation could not be recorded.',
-              );
-            }
-          } else if (
-            token.purpose ===
-            EmailChangeTokenPurpose.NEW_EMAIL_VERIFICATION
-          ) {
-            const confirmation = await tx.pendingEmailChange.updateMany({
-              where: {
-                id: pending.id,
-                newEmailVerifiedAt: null,
-                expiresAt: { gt: now },
-              },
-              data: {
-                newEmailVerifiedAt: now,
-              },
-            });
-            if (confirmation.count !== 1) {
-              throw new BadRequestException(
-                'New email confirmation could not be recorded.',
-              );
-            }
-          } else {
-            throw new BadRequestException('Invalid email change token purpose');
-          }
-
-          const updatedPending =
-            await tx.pendingEmailChange.findUnique({
-              where: { id: pending.id },
-            });
-
-          if (!updatedPending) {
-            throw new BadRequestException('Email change request not found');
-          }
-
-          // Both confirmations are required.
-          if (
-            !updatedPending.oldEmailConfirmedAt ||
-            !updatedPending.newEmailVerifiedAt
-          ) {
-            return {
-              status: true,
-              completed: false,
-              message: 'Confirmation received. Waiting for the other email confirmation.',
-            };
-          }
-
-          // Change the email only if the original email is still current.
-          const updatedUser = await tx.user.updateMany({
-            where: {
-              id: user.id,
-              email: pending.oldEmail,
-              isDeleted: false,
-            },
-            data: {
-              email: pending.newEmail,
-              emailVerifiedAt: now,
-            },
-          });
-
-          if (updatedUser.count !== 1) {
-            throw new ConflictException(
-              'Your email has changed or this request is no longer valid',
+          if (confirmation.count !== 1) {
+            throw new BadRequestException(
+              'Old email confirmation could not be recorded.',
             );
           }
-
-          // Revoke existing sessions.
-          await tx.session.updateMany({
+        } else if (
+          token.purpose ===
+          EmailChangeTokenPurpose.NEW_EMAIL_VERIFICATION
+        ) {
+          const confirmation = await tx.pendingEmailChange.updateMany({
             where: {
-              userId: user.id,
-              revokedAt: null,
+              id: pending.id,
+              newEmailVerifiedAt: null,
+              expiresAt: { gt: now },
             },
             data: {
-              revokedAt: now,
+              newEmailVerifiedAt: now,
             },
           });
+          if (confirmation.count !== 1) {
+            throw new BadRequestException(
+              'New email confirmation could not be recorded.',
+            );
+          }
+        } else {
+          throw new BadRequestException('Invalid email change token purpose');
+        }
 
-          // Deleting the pending request also deletes its tokens through
-          // the schema's onDelete: Cascade relation.
-          await tx.pendingEmailChange.delete({
+        const updatedPending =
+          await tx.pendingEmailChange.findUnique({
             where: { id: pending.id },
           });
 
+        if (!updatedPending) {
+          throw new BadRequestException('Email change request not found');
+        }
+
+        // Both confirmations are required.
+        if (
+          !updatedPending.oldEmailConfirmedAt ||
+          !updatedPending.newEmailVerifiedAt
+        ) {
           return {
             status: true,
-            completed: true,
-            message: 'Email address successfully changed',
+            completed: false,
+            message: 'Confirmation received. Waiting for the other email confirmation.',
           };
-        },
-        {
-          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-        },
-      );
-    } catch (error) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
-        throw new ConflictException('This email address is already in use');
-      }
+        }
 
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2034'
-      ) {
-        throw new ConflictException(
-          'This confirmation is being processed. Please try again.',
-        );
-      }
+        // Change the email only if the original email is still current.
+        const updatedUser = await tx.user.updateMany({
+          where: {
+            id: user.id,
+            email: pending.oldEmail,
+            isDeleted: false,
+          },
+          data: {
+            email: pending.newEmail,
+            emailVerifiedAt: now,
+          },
+        });
 
-      throw error;
-    }
+        if (updatedUser.count !== 1) {
+          throw new Error('EMAIL_CHANGE_COMPLETION_CONFLICT');
+        }
+
+        // Revoke existing sessions.
+        await tx.session.updateMany({
+          where: {
+            userId: user.id,
+            revokedAt: null,
+          },
+          data: {
+            revokedAt: now,
+          },
+        });
+
+        // Deleting the pending request also deletes its tokens through
+        // the schema's onDelete: Cascade relation.
+        await tx.pendingEmailChange.delete({
+          where: { id: pending.id },
+        });
+
+        return {
+          status: true,
+          completed: true,
+          message: 'Email address successfully changed',
+        };
+      },
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+      },
+    );
+
   }
 
   async findPendingEmailChange(userId: string) {
@@ -923,7 +788,6 @@ export class UsersService {
     });
   }
 
-
   async saveEmailVerificationToken(
     userId: string,
     tokenHash: string,
@@ -983,9 +847,8 @@ export class UsersService {
       });
 
       if (updatedUser.count !== 1) {
-        throw new ForbiddenException(
-          'This account cannot be verified.',
-        );
+        throw new Error('EMAIL_VERIFICATION_ACCOUNT_INACTIVE');
+
       }
 
       return true;
@@ -1028,7 +891,7 @@ export class UsersService {
     });
   }
 
-  async findById(userId?: string) {
+  async findById(userId: string) {
     return this.prisma.user.findUnique({
       where: { id: userId },
     });
@@ -1050,7 +913,7 @@ export class UsersService {
       },
     });
   }
-  async getUserProfile(userId?: string) {
+  async getUserProfile(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: {
@@ -1082,8 +945,7 @@ export class UsersService {
     };
   }
   async blockUser(userId?: string, targetUserId?: string) {
-    console.log("reach here");
-    console.log("From block", userId, targetUserId);
+    // console.log("From block", userId, targetUserId);
 
     return this.prisma.user.update({
       where: { id: userId },
@@ -1101,7 +963,7 @@ export class UsersService {
     });
 
     if (!isBlocked) {
-      console.log("user not block");
+      // console.log("user not block");
 
       return { success: false, message: 'User was not blocked' };
     }
@@ -1120,6 +982,7 @@ export class UsersService {
 
     });
   }
+
   async updateUser(
     userId: string,
     data: {
@@ -1138,6 +1001,11 @@ export class UsersService {
       throw new NotFoundException('User not found');
     }
 
+    if (user.isDeleted) {
+      throw new ForbiddenException(
+        'This account is unavailable.',
+      );
+    }
     const updateData: any = {};
 
     // Only require reauthentication when changing a password.
@@ -1273,7 +1141,7 @@ export class UsersService {
       });
 
       if (deleted.count !== 1) {
-        throw new BadRequestException('Account is already deleted.');
+        throw new Error('ACCOUNT_ALREADY_DELETED');
       }
 
       // Revoke all sessions.
@@ -1374,7 +1242,6 @@ export class UsersService {
     });
   }
 
-
   async softDeleteUserWithGoogle(userId: string, googleId: string) {
     const now = new Date();
     // 1. Find the Google identity linked to this Nestfinity account.
@@ -1404,7 +1271,7 @@ export class UsersService {
         },
         data: {
           isDeleted: true,
-          deletedAt: new Date(),
+          deletedAt: now,
           deletionWarningSent: false,
         },
       });

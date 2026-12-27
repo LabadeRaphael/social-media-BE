@@ -12,6 +12,7 @@ import { ConversationModule } from './conversations/conversations.module';
 import { MessageModule } from './messages/messages.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TokenCleanupService } from './auth/token-cleanup.service';
+import { DeletedAccountCleanupService } from './auth/delete-account-cleanup.service';
 @Module({
   imports: [UsersModule, PrismaModule, AuthModule, ConversationModule, MessageModule, ScheduleModule.forRoot(),ConfigModule.forRoot({isGlobal:true,load:[databaseConfig], validationSchema: envValidator})],
   providers: [
@@ -19,7 +20,8 @@ import { TokenCleanupService } from './auth/token-cleanup.service';
       provide: APP_GUARD,
       useClass: AuthorizeGuard
     },
-    TokenCleanupService
+    TokenCleanupService,
+    DeletedAccountCleanupService,
   ]
 })
 export class AppModule {}

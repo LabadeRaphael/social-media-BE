@@ -183,7 +183,7 @@ export class AuthService {
       expiresAt,
     );
 
-    // 76. Send the original token to the user's email.
+    // 6. Send the original token to the user's email.
     await sendEmailVerification(
       newUser.email,
       verificationToken,
@@ -357,6 +357,15 @@ export class AuthService {
         message: 'Password successfully updated. Please log in again.',
       };
     } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === 'PASSWORD_RESET_ACCOUNT_INACTIVE'
+      ) {
+        throw new ConflictException(
+          'Password reset could not be completed because the account is inactive.',
+        );
+      }
+
       if (error instanceof HttpException) {
         throw error;
       }
@@ -461,7 +470,16 @@ export class AuthService {
       }
 
       // 2. Validate token and restore account.
-      await this.usersService.restoreAccountWithToken(userId, token);
+      const restored = await this.usersService.restoreAccountWithToken(
+        userId,
+        token,
+      );
+
+      if (!restored) {
+        throw new BadRequestException(
+          'Recovery link is invalid, expired or no longer available.',
+        );
+      }
 
       return {
         status: true,
@@ -469,6 +487,16 @@ export class AuthService {
       };
 
     } catch (error) {
+
+      if (
+        error instanceof Error &&
+        error.message === 'ACCOUNT_RESTORE_CONFLICT'
+      ) {
+        throw new ConflictException(
+          'Account restoration could not be completed. Please try again.',
+        );
+      }
+
       if (error instanceof HttpException) {
         throw error;
       }
@@ -498,19 +526,21 @@ export class AuthService {
   async isGoogleAccountLinked(userId: string, googleId: string) {
     return this.usersService.isGoogleAccountLinked(userId, googleId);
   }
+
   async userHasPassword(userId: string): Promise<boolean> {
     return this.usersService.hasPassword(userId);
   }
-  
-  async requestGoogleAccountLink( userId: string, password: string) {
-  await this.authHelper.verifyPasswordOrThrow(
-    userId,
-    password,
-  );
 
-  return this.reauthenticationService
-    .generateReauthenticationProof(userId, 'link-google');
-}
+  async requestGoogleAccountLink(userId: string, password: string) {
+    await this.authHelper.verifyPasswordOrThrow(
+      userId,
+      password,
+    );
+
+    return this.reauthenticationService
+      .generateReauthenticationProof(userId, 'link-google');
+  }
+
   async linkGoogleAccount(userId: string, googleId: string, proof: string) {
     return this.usersService.linkGoogleAccount(
       userId,
@@ -518,51 +548,85 @@ export class AuthService {
       proof,
     );
   }
+
   async softDeleteUserWithGoogle(userId: string, googleId: string) {
-    return this.usersService.softDeleteUserWithGoogle(userId, googleId);
+    try {
+
+      return this.usersService.softDeleteUserWithGoogle(userId, googleId);
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === 'ACCOUNT_ALREADY_DELETED'
+      ) {
+        throw new ConflictException(
+          'This account has already been deleted.',
+        );
+      }
+
+      throw error;
+    }
   }
 
   async verifyEmail(verifyEmailDto: VerifyEmailDto) {
+    try {
 
-    // 1. Hash the token received from the frontend.
-    const tokenHash = createHash('sha256')
-      .update(verifyEmailDto.token)
-      .digest('hex');
+      // 1. Hash the token received from the frontend.
+      const tokenHash = createHash('sha256')
+        .update(verifyEmailDto.token)
+        .digest('hex');
 
-    // 2. Find the matching verification token.
-    const verificationToken =
-      await this.usersService.findEmailVerificationToken(tokenHash);
+      // 2. Find the matching verification token.
+      const verificationToken =
+        await this.usersService.findEmailVerificationToken(tokenHash);
 
-    if (!verificationToken) {
-      throw new BadRequestException(
-        'Invalid or expired verification link.',
+      if (!verificationToken) {
+        throw new BadRequestException(
+          'Invalid or expired verification link.',
+        );
+      }
+
+      // 3. Check whether the token has expired.
+      if (verificationToken.expiresAt <= new Date()) {
+        throw new BadRequestException(
+          'This verification link has expired. Please request a new one.',
+        );
+      }
+
+      // 4. Consume the token and verify the account.
+      const verified =
+        await this.usersService.completeEmailVerification(
+          verificationToken.userId,
+          verificationToken.id,
+        );
+
+      if (!verified) {
+        throw new BadRequestException(
+          'Invalid or expired verification link.',
+        );
+      }
+
+      return {
+        message: 'Email verified successfully.',
+        status: true,
+      };
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === 'EMAIL_VERIFICATION_ACCOUNT_INACTIVE'
+      ) {
+        throw new ConflictException(
+          'Email verification cannot be completed because this account is inactive.',
+        );
+      }
+
+      if (error instanceof HttpException) {
+        throw error;
+      }
+
+      throw new InternalServerErrorException(
+        'Unable to verify email. Please try again.',
       );
     }
-
-    // 3. Check whether the token has expired.
-    if (verificationToken.expiresAt <= new Date()) {
-      throw new BadRequestException(
-        'This verification link has expired. Please request a new one.',
-      );
-    }
-
-    // 4. Consume the token and verify the account.
-    const verified =
-      await this.usersService.completeEmailVerification(
-        verificationToken.userId,
-        verificationToken.id,
-      );
-
-    if (!verified) {
-      throw new BadRequestException(
-        'Invalid or expired verification link.',
-      );
-    }
-
-    return {
-      message: 'Email verified successfully.',
-      status: true,
-    };
   }
 
   async resendVerification(dto: ResendVerificationDto) {
@@ -590,6 +654,7 @@ export class AuthService {
     // Send the original token to the user's email.
     await sendEmailVerification(user.email, resendVerifyToken);
   }
+
   async requestEmailChange(
     userId: string,
     requestEmailChangeDto: RequestEmailChangeDto,
@@ -689,16 +754,34 @@ export class AuthService {
       status: true,
     };
   }
+
   async verifyEmailChange(dto: VerifyEmailChangeDto) {
     const tokenHash = createHash('sha256')
       .update(dto.token)
       .digest('hex');
+    try {
+      return await this.usersService.confirmEmailChangeToken(tokenHash);
 
-    const verifyEmail = await this.usersService.confirmEmailChangeToken(tokenHash);
-    console.log(verifyEmail);
-    return verifyEmail;
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === 'EMAIL_CHANGE_COMPLETION_CONFLICT'
+      ) {
+        throw new ConflictException(
+          'Your email address has changed or this request is no longer valid.',
+        );
 
+      }
+      if (error instanceof HttpException) {
+        throw error;
+      }
+
+      throw new InternalServerErrorException(
+        'Unable to verify email change. Please try again.',
+      );
+    }
   }
+
 
   async refreshToken(oldRefreshToken?: string) {
     // 1. Ensure the refresh token exists.

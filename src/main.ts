@@ -6,7 +6,18 @@ import { PrismaClientExceptionFilter } from './common/filters/prisma-exception.f
 
 import * as cookieParser from 'cookie-parser';
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+
+  if (process.env.NODE_ENV === 'production') {
+    console.log = () => { };
+  }
+  
+  const app = await NestFactory.create(AppModule, {
+    logger:
+      process.env.NODE_ENV === 'production'
+        ? ['error', 'warn']
+        : ['log', 'error', 'warn', 'debug', 'verbose'],
+  });
+  
   app.use(cookieParser());
   app.useGlobalFilters(new PrismaClientExceptionFilter());
   app.useGlobalPipes(
@@ -17,11 +28,11 @@ async function bootstrap() {
     })
   );
   console.log(process.env.PORT);
-   app.enableCors({
-    origin: "http://localhost:3000", 
+  app.enableCors({
+    origin: "http://localhost:3000",
     credentials: true,              // ✅ allow cookies
   });
   await app.listen(process.env.PORT ?? 3000);
-  
+
 }
 bootstrap();
