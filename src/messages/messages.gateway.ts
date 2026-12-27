@@ -14,7 +14,9 @@ import * as cookie from 'cookie';
 import { NotFoundException } from '@nestjs/common';
 @WebSocketGateway({
     cors: {
-        origin: 'http://localhost:3000', // your Next.js URL
+       origin: process.env.NODE_ENV === 'production'
+        ? 'https://nestfinity-chat-app.vercel.app'
+        : 'http://localhost:3000',
         credentials: true, // ✅ allow cookies
     },
 })

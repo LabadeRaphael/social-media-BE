@@ -29,7 +29,10 @@ async function bootstrap() {
   );
   console.log(process.env.PORT);
   app.enableCors({
-    origin: "http://localhost:3000",
+     origin:
+    process.env.NODE_ENV === 'production'
+      ? 'https://nestfinity-chat-app.vercel.app'
+      : 'http://localhost:3000',
     credentials: true,              // ✅ allow cookies
   });
   await app.listen(process.env.PORT ?? 3000);
